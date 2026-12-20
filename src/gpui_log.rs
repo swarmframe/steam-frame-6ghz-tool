@@ -1,21 +1,22 @@
 //! One selectable document per log pane; selection, copy and scrolling belong to GPUI Kit.
 use crate::ui_log::{self, Level, LocalTimeZone};
-use gpui_kit::{base::{InteractiveElementExt, Tab, Tabs, TextView, TextViewStyle, text::TextViewState}, App, AppContext, HighlightStyle, SharedString, StyleRefinement, Styled, rgb};
+use crate::gpui_style::{ACCENT, BORDER, INK, INSET, MUTED, TINT};
+use gpui_kit::{base::{InteractiveElementExt, StyledExt, Tab, Tabs, TextView, TextViewStyle, text::TextViewState}, App, AppContext, HighlightStyle, SharedString, StyleRefinement, Styled, rgb};
 use std::ops::Range;
-use gpui_kit::{Div, ElementId, ParentElement, ScrollHandle, StatefulInteractiveElement, InteractiveElement, div, px};
+use gpui_kit::{Div, ElementId, ParentElement, ScrollHandle, StatefulInteractiveElement, InteractiveElement, div, px, prelude::*};
 use gpui_kit::component::scroll::ScrollableElement;
 
 pub fn filter_tabs(id: &'static str) -> Tabs {
-    Tabs::new(id).flex().items_center().gap_1().border_b_1().border_color(rgb(0xd8e4ea))
+    Tabs::new(id).flex().items_center().gap_1().rounded(px(8.)).bg(rgb(INSET)).p_1()
 }
 
 pub fn filter_tab(id: impl Into<ElementId>, label: &'static str, selected: bool) -> Tab {
-    Tab::new(id).selected(selected).h(px(32.)).px_2().text_sm().rounded_t(px(4.))
-        .border_b_2().border_color(rgb(0xffffff)).text_color(rgb(0x526c7c))
+    Tab::new(id).selected(selected).h(px(28.)).px_3().text_size(px(13.)).font_semibold()
+        .rounded(px(6.)).cursor_pointer().text_color(rgb(MUTED))
         .styles(|styles| styles.selected(|style| {
-            style.border_color(rgb(0x176b91)).text_color(rgb(0x176b91)).bg(rgb(0xe7f4fb))
+            style.text_color(rgb(ACCENT)).bg(rgb(TINT))
         }))
-        .hover(|style| style.bg(rgb(0xf0f4f7)))
+        .when(!selected, |tab| tab.hover(|style| style.bg(rgb(0xf2edf8))))
         .child(label)
 }
 
@@ -28,8 +29,8 @@ pub fn pane(id: &'static str, scroll: &ScrollHandle, content: TextView) -> Div {
     // The native scrollbar overlays the fixed viewport, not its translated content.
     let wheel_scroll = scroll.clone();
     div().relative().min_h(px(0.)).flex_1().overflow_hidden()
-        .rounded_md().border_1().border_color(rgb(0x718c9b)).bg(rgb(0xffffff))
-        .child(div().id(id).absolute().inset_0().pl_2().pr_4()
+        .rounded(px(8.)).border_1().border_color(rgb(BORDER)).bg(rgb(INSET))
+        .child(div().id(id).absolute().inset_0().pl_3().pr_4().py_2()
             .overflow_y_scroll().lock_scroll_axis().track_scroll(scroll)
             .on_scroll_wheel(move |_, _, cx| {
                 // GPUI updates the log offset before this listener runs.
@@ -78,7 +79,7 @@ fn document(rows: impl IntoIterator<Item = (impl AsRef<str>, Level)>) -> LogDocu
     let mut time_zone = None;
     let mut previous_stamp = String::new();
     let mut local_stamp = String::new();
-    let timestamp_style = HighlightStyle { color: Some(rgb(0x526c7c).into()), ..Default::default() };
+    let timestamp_style = HighlightStyle { color: Some(rgb(MUTED).into()), ..Default::default() };
     for (line, level) in rows {
         let line = line.as_ref();
         let mut start = text.len();
@@ -120,9 +121,9 @@ fn style(view: TextView, document: LogDocument) -> TextView {
         .selectable(true)
         .selection_format(gpui_kit::base::text::SelectionFormat::Plain)
         .style(TextViewStyle::default()
-            .with_foreground(rgb(0x1f3445).into())
-            .with_code_background(rgb(0xffffff).into())
-            .with_code_block(StyleRefinement::default().p_0().text_sm()))
+            .with_foreground(rgb(INK).into())
+            .with_code_background(rgb(INSET).into())
+            .with_code_block(StyleRefinement::default().p_0().text_size(px(13.))))
         .code_block_highlighter(move |block| {
             // TextView can render the previous block while it parses a long replacement.
             // These byte offsets are only valid for the text they were computed from.
@@ -187,11 +188,11 @@ mod tests {
             (&body[range.clone()], style.color)
         }).collect::<Vec<_>>();
         assert_eq!(marked, [
-            (desktop_local.as_str(), Some(rgb(0x526c7c).into())),
+            (desktop_local.as_str(), Some(rgb(MUTED).into())),
             ("] [WARN] 未验证", Some(rgb(0x916000).into())),
-            (watcher_local.as_str(), Some(rgb(0x526c7c).into())),
+            (watcher_local.as_str(), Some(rgb(MUTED).into())),
             (" [ERROR] 检查失败", Some(rgb(0xb42318).into())),
-            (desktop_local.as_str(), Some(rgb(0x526c7c).into())),
+            (desktop_local.as_str(), Some(rgb(MUTED).into())),
         ]);
         assert!(timestamp_range("[2026-12-10T00:00:02Z").is_none());
         assert!(timestamp_range("2026-12-10T00:00:02Zoo").is_none());

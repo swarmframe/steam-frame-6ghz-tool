@@ -1,11 +1,8 @@
 use gpui_kit::{prelude::*, *};
+use gpui_kit::base::StyledExt;
 use std::io::Write;
-use gpui_kit::component::{Disableable, Icon, Sizable, button::{Button, ButtonVariants}, checkbox::Checkbox, input::{Input, InputEvent, InputState}, scroll::ScrollableElement};
-
-const INK: u32 = 0x1f3445;
-const MUTED: u32 = 0x526c7c;
-const BORDER: u32 = 0x718c9b;
-const ERROR: u32 = 0xb42318;
+use gpui_kit::component::{IconName, button::ButtonVariants, checkbox::Checkbox, input::{Input, InputEvent, InputState}, scroll::ScrollableElement};
+use crate::gpui_style::{self as ui, BORDER, ERROR, INK, INSET, WARNING};
 
 pub(crate) struct FrameView {
     workflow: FrameUi,
@@ -39,7 +36,7 @@ impl FrameView {
                 if workflow_changed || export_finished || logs_changed {
                     cx.notify();
                 }
-                if view.workflow.scan.is_some() { std::time::Duration::from_millis(16) }
+                if view.workflow.scan.is_some() { std::time::Duration::from_millis(60) }
                 else { std::time::Duration::from_millis(180) }
             })) else { break };
             let Ok(interval) = interval else { break };
@@ -274,100 +271,81 @@ impl FrameView {
         }
         finished
     }
-    fn card() -> Div {
-        div().w_full().rounded_lg().border_1().border_color(rgb(BORDER)).bg(rgb(0xffffff))
-            .p_4().flex().flex_col().gap_3()
-    }
-    fn input(id: &'static str, state: &Entity<InputState>, disabled: bool, cx: &App) -> Div {
+    fn field(label: &'static str, id: &'static str, state: &Entity<InputState>, disabled: bool, cx: &App) -> Div {
         let focus = state.focus_handle(cx);
-        div().w_full()
+        div().flex().flex_col().gap_1().flex_1().min_w_0()
             .on_mouse_down_out(move |_, window, cx| {
                 if focus.is_focused(window) {
                     window.blur(cx);
                 }
             })
-            .child(Input::new(state).id(id).w_full().disabled(disabled))
+            .child(ui::muted(label).font_semibold())
+            .child(div().w_full().when(disabled, |field| field.cursor_not_allowed())
+                .child(Input::new(state).id(id).aria_label(label).w_full().disabled(disabled)))
     }
-
-    fn label(text: impl Into<SharedString>) -> Div { div().text_color(rgb(INK)).child(text.into()) }
-    fn muted(text: impl Into<SharedString>) -> Div { div().text_color(rgb(MUTED)).text_sm().child(text.into()) }
-    fn action_row(label: &'static str) -> Div {
-        div().flex().items_center().gap_3()
-            .child(Self::muted(label).w(px(64.)).flex_shrink_0())
-    }
-
 }
 
 impl Render for FrameView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.workflow.busy() || self.service_export_receiver.is_some();
+        let action_disabled = busy || self.workflow.demo;
         let scan_running = self.workflow.scan.is_some();
+        let scan_cancelling = self.workflow.scan.as_ref().is_some_and(|scan| scan.cancel.load(Ordering::Relaxed));
         let scan_progress = self.workflow.scan.as_ref().map(|s| format!("{}/{}", s.progress.load(Ordering::Relaxed), s.total)).unwrap_or_default();
         let mut candidates = div().flex().flex_col().gap_1();
         for candidate in &self.workflow.candidates {
             let ip = candidate.ip.to_string();
             let label = format!("Steam Frame · {} · {}", ip, if candidate.ssh_open { "SSH 可连接" } else { "SSH 未连接" });
-            candidates = candidates.child(Button::new(format!("candidate-{ip}")).label(label).h(px(32.)).disabled(busy)
+            candidates = candidates.child(ui::button(format!("candidate-{ip}"), busy).label(label)
                 .on_click(cx.listener(move |this, _, window, cx| this.choose_ip(ip.clone(), window, cx))));
         }
         if let Some(error) = &self.workflow.scan_error {
-            candidates = candidates.child(Self::label(format!("扫描失败。可在下方填写头显的局域网IP地址。\n{error}")).text_color(rgb(ERROR)));
+            candidates = candidates.child(ui::muted(format!("扫描失败，可手动填写 IP 地址。\n{error}")).text_color(rgb(ERROR)));
         } else if self.workflow.candidates.is_empty() {
-            candidates = candidates.child(Self::muted("未发现Steam Frame。可在下方填写头显的局域网IP地址。"));
+            candidates = candidates.child(ui::muted(if scan_running { "正在查找头显…" } else { "未发现头显，可手动填写 IP 地址。" }).px_1().py_2());
         }
         let workflow_status = self.workflow.status.clone();
         let preview = self.workflow.preview.as_ref().map(|(action, ip, user, probe)|
             (*action, ip.to_string(), user.clone(), probe.fingerprint.clone(), probe.previous.clone()));
-        let refresh_angle = if scan_running {
-            (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default().as_millis() % 840) as f32 * std::f32::consts::TAU / 840.0
-        } else { 0.0 };
-        let scan_header = div().flex().items_center().justify_between()
+        let scan_header = div().flex().items_center().gap_3()
+            .child(ui::heading("连接 Steam Frame").flex_1())
             .child(div().flex().items_center().gap_2()
-                .child(Self::label("连接Steam Frame").text_lg())
                 .when(scan_running, |row| row
-                    .child(Self::muted(format!("扫描中 {scan_progress}")))
-                    .child(Button::new("cancel-scan").label("取消").outline().small()
+                    .child(ui::muted(scan_progress).w(px(100.)).text_right())
+                    .child(ui::button("cancel-scan", scan_cancelling).label("取消扫描")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.workflow.cancel_scan();
                             cx.notify();
                         }))))
                 .when(self.workflow.large_scan && !self.workflow.demo, |row| row
-                    .child(Button::new("large-scan").label("继续扫描").outline().small()
+                    .child(ui::button("large-scan", busy).label("继续扫描")
                         .on_click(cx.listener(|this, _, _, cx| { this.workflow.start_scan(); cx.notify(); })))))
-            .child(Button::new("scan").disabled(busy || self.workflow.demo).icon(Icon::default().data(include_bytes!("../assets/refresh.svg")).rotate(radians(refresh_angle))).outline()
+            .child(ui::loading_button("scan", action_disabled, scan_running).icon(ui::refresh_icon())
                 .accessibility_label("重新扫描")
                 .tooltip("重新扫描")
                 .on_click(cx.listener(|this, _, _, cx| { this.workflow.scan(); cx.notify(); })));
-        let body = div().size_full().text_color(rgb(INK)).flex().flex_col().items_center().p_4().gap_3()
-            .overflow_y_scrollbar().id("frame-content")
-            .child(Self::card().max_w(px(760.)).flex_shrink_0().gap_1()
+        let exporting_service = self.service_export_receiver.is_some() || self.workflow.service_log_export.is_some();
+        let body = ui::page("frame-content")
+            .child(ui::card().flex_shrink_0()
                 .child(scan_header)
-                .child(div().h_auto().max_h(px(110.)).flex_shrink_0().w_full().rounded_md().border_1().border_color(rgb(0xd8e4ea))
-                    .bg(rgb(0xf7fafc)).p_2().overflow_y_scrollbar().child(candidates)))
-            .child(Self::card().max_w(px(760.)).flex_shrink_0().gap_1()
-                .child(Self::label("Steam Frame IP 地址"))
-                .child(Self::input("frame-ip", &self.ip, busy, cx))
+                .child(div().h(px(96.)).flex_shrink_0().w_full().rounded(px(8.)).border_1().border_color(rgb(BORDER))
+                    .bg(rgb(INSET)).p_2().pr_3().overflow_y_scrollbar().child(candidates)))
+            .child(ui::card().flex_shrink_0()
                 .child(div().flex().gap_3()
-                    .child(div().flex_1().min_w(px(0.)).flex().flex_col().gap_1().child(Self::label("用户名")).child(Self::input("username", &self.username, busy, cx)))
-                    .child(div().flex_1().min_w(px(0.)).flex().flex_col().gap_1().child(Self::label("SSH 密码")).child(Self::input("ssh-password", &self.password, busy, cx))))
-                .child(div().mt_2().border_t_1().border_color(rgb(0xd8e4ea)).pt_3().flex().flex_col().gap_2()
-                    .child(Self::action_row("日志")
-                        .child(Button::new("export-service-log").label("导出头显日志")
-                            .outline().small().disabled(busy || self.workflow.demo)
-                            .on_click(cx.listener(|this, _, window, cx| this.export_service_log(window, cx)))))
-                    .child(Self::action_row("自启服务")
-                        .child(div().flex().flex_wrap().gap_2()
-                            .child(Button::new("diagnose-watcher").label("诊断自启服务状态")
-                                .outline().small().disabled(busy || self.workflow.demo)
-                                .on_click(cx.listener(|this, _, window, cx| this.run_probe(FrameAction::Diagnose, window, cx))))
-                            .child(Button::new("uninstall-headset-service").label("卸载头显自启服务")
-                                .ghost().small().disabled(busy || self.workflow.demo)
-                                .on_click(cx.listener(|this, _, window, cx| this.run_probe(FrameAction::Uninstall, window, cx))))))
-                    .child(Self::action_row("一键设置")
-                        .child(Button::new("probe").label("一键设置头显地区")
-                            .primary().small().disabled(busy || self.workflow.demo)
-                            .on_click(cx.listener(|this, _, window, cx| this.run_probe(FrameAction::Setup, window, cx)))))));
+                    .child(Self::field("IP 地址", "frame-ip", &self.ip, busy, cx))
+                    .child(Self::field("用户名", "username", &self.username, busy, cx))
+                    .child(Self::field("SSH 密码", "ssh-password", &self.password, busy, cx)))
+                .child(div().border_t_1().border_color(rgb(BORDER)).pt_3().flex().flex_wrap().gap_2().items_center()
+                    .child(ui::loading_button("export-service-log", action_disabled, exporting_service)
+                        .label("导出头显日志").icon(IconName::FileText)
+                        .on_click(cx.listener(|this, _, window, cx| this.export_service_log(window, cx))))
+                    .child(ui::button("diagnose-watcher", action_disabled).label("诊断自启服务")
+                        .on_click(cx.listener(|this, _, window, cx| this.run_probe(FrameAction::Diagnose, window, cx))))
+                    .child(ui::button("uninstall-headset-service", action_disabled).label("卸载自启服务").ghost()
+                        .on_click(cx.listener(|this, _, window, cx| this.run_probe(FrameAction::Uninstall, window, cx))))
+                    .child(div().flex_1())
+                    .child(ui::button("probe", action_disabled).label("一键设置头显地区").primary()
+                        .on_click(cx.listener(|this, _, window, cx| this.run_probe(FrameAction::Setup, window, cx))))));
         if self.result_preview.as_ref().is_some_and(|(revision, _)| *revision != self.workflow.log_revision) {
             self.result_preview = None;
         }
@@ -379,30 +357,35 @@ impl Render for FrameView {
                 });
             (self.workflow.log_revision, crate::gpui_log::text("headset-log-text", rows))
         });
-        let body = body.child(Self::card().max_w(px(760.)).min_h(px(210.)).flex_1()
+        let body = body.child(ui::card().min_h(px(230.)).flex_1()
             .child(div().flex().items_center().justify_between()
-                .child(Self::label("执行日志").text_lg())
-                .child(Button::new("export-headset-log").label("导出日志").outline().small().disabled(self.export_receiver.is_some())
+                .child(ui::heading("执行日志"))
+                .child(ui::loading_button("export-headset-log", false, self.export_receiver.is_some())
+                    .label("导出日志").icon(IconName::FileText)
                     .on_click(cx.listener(|this, _, _, cx| { this.export_log(); cx.notify(); }))))
-            .when(!self.workflow.status_error && !workflow_status.is_empty(), |card| card.child(Self::muted(workflow_status)))
+            .child(div().flex().items_start().gap_2().h(px(38.))
+                .child(div().flex_1().min_w_0().h_full().pr_2().overflow_y_scrollbar()
+                    .when(!self.workflow.status_error, |status| status.child(ui::muted(workflow_status))))
+                .child(ui::progress_slot(self.workflow.receiver.is_some())))
             .child(crate::gpui_log::pane("frame-results", &self.result_scroll, lines.clone())));
-        let mut page = div().size_full().relative().bg(rgb(0xf7fafc)).child(body);
+        let mut page = div().size_full().relative().child(body);
         if let Some((action, ip, user, fingerprint, previous)) = preview {
             let uninstall = action == FrameAction::Uninstall;
             let changed = previous.as_ref().is_some_and(|old| old != &fingerprint);
             let needs_trust = previous.is_none() || changed;
-            let confirmation = Self::card().max_w(px(670.)).p_6().gap_5()
-                .child(Self::label(if uninstall { "卸载头显自启服务？" }
-                    else if changed { "SSH 主机指纹已更改" } else { "信任此头显？" }).text_xl())
-                .child(Self::label(format!("目标: {user}@{ip}")))
-                .when(changed, |card| card.child(Self::muted(format!("原指纹: {}", previous.as_deref().unwrap_or_default()))))
-                .child(Self::label(format!("当前指纹: {fingerprint}")))
+            let confirmation = ui::card().max_w(px(590.)).p_5().gap_3().shadow_lg()
+                .child(ui::heading(if uninstall { "卸载头显自启服务？" }
+                    else if changed { "SSH 主机指纹已更改" } else { "信任此头显？" }).text_size(px(18.)))
+                .child(div().flex().flex_col().gap_1().bg(rgb(INSET)).rounded(px(7.)).p_3()
+                    .child(ui::label(format!("{user}@{ip}")).font_semibold())
+                    .when(changed, |group| group.child(ui::muted(format!("原指纹: {}", previous.as_deref().unwrap_or_default()))))
+                    .child(ui::muted(format!("当前指纹: {fingerprint}"))))
                 .when(needs_trust, |card| card.child(Checkbox::new("trust-fingerprint")
                     .label(if changed { "我已通过可信渠道核对新指纹，确认重新信任此头显" } else { "首次连接：我已核对并信任此指纹" })
                     .checked(self.workflow.trust_new)
                     .on_change(cx.listener(|this, value, _, cx| { this.workflow.trust_new = *value; cx.notify(); }))))
-                .when(changed, |card| card.child(Self::muted("SSH 主机指纹已更改。请核对指纹和目标设备。")))
-                .child(Self::muted(if uninstall {
+                .when(changed, |card| card.child(ui::muted("请核对新指纹和目标设备。").text_color(rgb(WARNING))))
+                .child(ui::muted(if uninstall {
                     "将停止自启服务，清理新旧脚本、备份、限频状态和独立日志。US 区域设置会保留，系统 journal 由 SteamOS 管理。"
                 } else if action == FrameAction::Diagnose {
                     "请通过可信渠道核对指纹。继续后将读取当前状态和自启脚本日志。"
@@ -410,36 +393,35 @@ impl Render for FrameView {
                     "请通过可信渠道核对指纹。继续后将设置 US 并安装自动维护服务。"
                 }))
                 .child(div().flex().justify_end().gap_2()
-                    .child(Button::new("cancel-preview").label("取消")
+                    .child(ui::button("cancel-preview", false).label("取消")
                         .on_click(cx.listener(|this, _, window, cx| this.cancel_preview(window, cx))))
-                    .child(Button::new("execute").label(if uninstall { "确认卸载" }
+                    .child(ui::button("execute", !self.workflow.trust_new).label(if uninstall { "确认卸载" }
                         else if changed { "重新信任并继续" } else { "信任并继续" }).primary()
-                        .disabled(!self.workflow.trust_new)
                         .on_click(cx.listener(|this, _, _, cx| this.run_execute(cx)))));
-            page = page.child(div().absolute().inset_0().occlude().bg(rgba(0x1f3445b0)).px_4().flex().items_center().justify_center().child(confirmation));
+            page = page.child(ui::overlay().child(confirmation));
         }
         if let Some(error) = self.workflow.error_dialog.clone() {
             let (title, color) = match self.workflow.result {
                 Some(frame::SetupResult::AlreadySet) => ("已经是 US", INK),
                 Some(frame::SetupResult::Success) => ("设置成功", INK),
-                Some(frame::SetupResult::NeedsRestart) => ("请重启头显测试", 0x8a4b08),
+                Some(frame::SetupResult::NeedsRestart) => ("请重启头显测试", WARNING),
                 Some(frame::SetupResult::Partial) => ("设置部分完成", ERROR),
-                Some(frame::SetupResult::Unconfirmed) => ("操作结果待确认", 0x8a4b08),
+                Some(frame::SetupResult::Unconfirmed) => ("操作结果待确认", WARNING),
                 _ => ("操作未完成", ERROR),
             };
-            page = page.child(div().absolute().inset_0().occlude().bg(rgba(0x1f3445b0)).flex().items_center().justify_center()
-                .child(Self::card().w(px(520.)).p_6().gap_5()
-                    .child(Self::label(title).text_xl().text_color(rgb(color)))
-                    .child(Self::label(error).h_auto().max_h(px(180.)).pr_3().overflow_y_scrollbar())
-                    .child(div().flex().justify_end().child(Button::new("dismiss-frame-error").label("知道了").primary()
+            page = page.child(ui::overlay()
+                .child(ui::card().w(px(520.)).p_5().gap_4().shadow_lg()
+                    .child(ui::heading(title).text_size(px(18.)).text_color(rgb(color)))
+                    .child(ui::label(error).h_auto().max_h(px(180.)).pr_3().overflow_y_scrollbar())
+                    .child(div().flex().justify_end().child(ui::button("dismiss-frame-error", false).label("知道了").primary()
                         .on_click(cx.listener(|this, _, _, cx| { this.workflow.error_dialog = None; cx.notify(); }))))));
         }
         if let Some(message) = self.workflow.service_export_dialog.clone() {
-            page = page.child(div().absolute().inset_0().occlude().bg(rgba(0x1f3445b0)).flex().items_center().justify_center()
-                .child(Self::card().w(px(520.)).p_6().gap_5()
-                    .child(Self::label("日志导出").text_xl())
-                    .child(Self::label(message).h_auto().max_h(px(180.)).pr_3().overflow_y_scrollbar())
-                    .child(div().flex().justify_end().child(Button::new("dismiss-service-export").label("知道了").primary()
+            page = page.child(ui::overlay()
+                .child(ui::card().w(px(520.)).p_5().gap_4().shadow_lg()
+                    .child(ui::heading("日志导出").text_size(px(18.)))
+                    .child(ui::label(message).h_auto().max_h(px(180.)).pr_3().overflow_y_scrollbar())
+                    .child(div().flex().justify_end().child(ui::button("dismiss-service-export", false).label("知道了").primary()
                         .on_click(cx.listener(|this, _, _, cx| { this.workflow.service_export_dialog = None; cx.notify(); }))))));
         }
         page

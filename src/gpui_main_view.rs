@@ -1,18 +1,11 @@
 use gpui_kit::{prelude::*, *};
-use gpui_kit::component::{Disableable, Icon, IndexPath, Root, Sizable, TitleBar, button::{Button, ButtonCustomVariant, ButtonVariants}, checkbox::Checkbox, scroll::{ScrollableElement, ScrollbarMode}};
+use gpui_kit::component::{IconName, IndexPath, Root, Sizable, TitleBar, button::{Button, ButtonCustomVariant, ButtonVariants}, checkbox::Checkbox, scroll::{ScrollableElement, ScrollbarMode}};
 use gpui_kit::base::{StyledExt, Tabs};
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
-use gpui_kit::component::theme::{Theme, ThemeMode};
+use gpui_kit::component::theme::Theme;
+use crate::gpui_style::{self as ui, BORDER, CANVAS, ERROR, INK, INSET, MUTED, SUCCESS, SURFACE, WARNING};
 use std::sync::Arc;
 use windows_sys::Win32::Foundation::ERROR_SERVICE_NEVER_STARTED;
-
-const INK: u32 = 0x1f3445;
-const MUTED: u32 = 0x526c7c;
-const BORDER: u32 = 0x718c9b;
-const ERROR: u32 = 0xb42318;
-const WARNING: u32 = 0x8a4b08;
-const SUCCESS: u32 = 0x176b43;
-const ACCENT: u32 = 0x176b91;
 
 #[derive(Clone, PartialEq, Eq)]
 struct AdapterChoice {
@@ -58,15 +51,14 @@ impl Dashboard {
             let interval = this.update(cx, |view, cx| {
                 let changed = view.data.poll_background();
                 let watcher_changed = view.poll_watcher_diagnosis(cx);
-                let animating = view.page == Page::Local && view.data.refreshing;
                 let close_unblocked = view.close_blocked && !view.operations_pending(cx);
                 if close_unblocked {
                     view.close_blocked = false;
                 }
-                if changed || watcher_changed || animating || close_unblocked {
+                if changed || watcher_changed || close_unblocked {
                     cx.notify();
                 }
-                if animating { Duration::from_millis(16) } else { Duration::from_millis(180) }
+                if view.data.refreshing { Duration::from_millis(16) } else { Duration::from_millis(180) }
             });
             cx.background_executor().timer(interval).await;
         }).detach();
@@ -205,21 +197,11 @@ impl Dashboard {
         let detail = if auto.installed && auto.running {
             "正在处理设备"
         } else {
-            "开启后，程序将会在必要时自动重设国家码，避免重启等情况导致国家码恢复"
+            "必要时自动恢复国家码设置。"
         };
         (label, detail)
     }
 
-    fn card() -> Div {
-        div().w_full().rounded_lg().border_1().border_color(rgb(BORDER))
-            .bg(rgb(0xffffff)).p_4().flex().flex_col().gap_3()
-    }
-    fn label(text: impl Into<SharedString>) -> Div {
-        div().text_color(rgb(INK)).child(text.into())
-    }
-    fn muted(text: impl Into<SharedString>) -> Div {
-        div().text_color(rgb(MUTED)).text_sm().child(text.into())
-    }
     fn set_log_filter(&mut self, filter: Filter, errors_only: bool, cx: &mut Context<Self>) {
         if (self.data.filter, self.data.errors_only) != (filter, errors_only) {
             self.data.filter = filter;
@@ -242,19 +224,22 @@ impl Dashboard {
 
     fn automation_card(&self, cx: &mut Context<Self>) -> Div {
         let heading = div().flex().items_center().gap_3()
-            .child(Self::label("自动应用").text_lg());
+            .child(ui::heading("自动应用"));
+        let detail_area = div().h(px(38.)).pr_2().overflow_y_scrollbar();
+        let status = |text, color| ui::muted(text).font_semibold().text_color(rgb(color))
+            .rounded(px(5.)).bg(rgb(INSET)).px_2().py_1();
         let Some(auto) = self.data.auto_state else {
             let (label, detail, color) = if self.data.auto_error.is_some() {
-                ("状态读取失败", "将自动重试。可在运行诊断中查看服务错误。", ERROR)
+                ("状态读取失败", "将自动重试。详情见运行诊断。", ERROR)
             } else {
-                ("正在读取状态…", "正在查询 Windows 服务，请稍候。", MUTED)
+                ("读取中", "正在查询 Windows 服务。", MUTED)
             };
-            return Self::card()
+            return ui::card()
                 .child(heading
-                    .child(Self::label(label).text_color(rgb(color)))
+                    .child(status(label, color))
                     .child(div().flex_1())
-                    .child(Button::new("toggle-auto").label("开启自动应用").disabled(true)))
-                .child(Self::muted(detail));
+                    .child(ui::button("toggle-auto", true).label("开启自动应用").w(px(128.))))
+                .child(detail_area.child(ui::muted(detail)));
         };
         let (auto_label, service_detail) = Self::automation_status(auto);
         let service_error_code = match auto.startup_failure {
@@ -267,17 +252,25 @@ impl Dashboard {
         let service_update_label = if auto.needs_repair { "修复服务" }
             else if auto.needs_start { "重试启动" }
             else { "更新服务" };
-        Self::card()
+        let status_color = if auto.paused || auto.needs_repair || auto.needs_start || auto.needs_cleanup || auto.startup_failure.is_some() {
+            ERROR
+        } else if auto.enabled {
+            SUCCESS
+        } else {
+            MUTED
+        };
+        ui::card()
             .child(heading
-                .child(Self::label(auto_label).text_color(rgb(if auto.paused || auto.needs_repair || auto.needs_start || auto.needs_cleanup || auto.startup_failure.is_some() { ERROR } else { INK })))
+                .child(status(auto_label, status_color))
                 .child(div().flex_1())
-                .child(Button::new("toggle-auto").label(auto_button).disabled(worker_busy)
-                    .on_click(cx.listener(move |this, _, _, cx| { this.modal = Some(auto_modal); cx.notify(); })))
-                .when(auto.needs_update || auto.needs_repair || auto.needs_start, |row| row.child(Button::new("update-service").label(service_update_label).primary().disabled(worker_busy)
-                    .on_click(cx.listener(|this, _, _, cx| { this.modal = Some(MainModal::UpdateService); cx.notify(); })))))
-            .child(Self::muted(service_detail))
-            .when_some(service_error_code, |card, code| card.child(Self::muted(format!("Windows 错误码 {code}"))))
-            .when(auto.paused, |card| card.child(div().text_color(rgb(ERROR)).child("已暂停，请查看日志。")))
+                .when(auto.needs_update || auto.needs_repair || auto.needs_start, |row| row.child(
+                    ui::button("update-service", worker_busy).label(service_update_label).primary()
+                        .on_click(cx.listener(|this, _, _, cx| { this.modal = Some(MainModal::UpdateService); cx.notify(); }))))
+                .child(ui::button("toggle-auto", worker_busy).label(auto_button).w(px(128.))
+                    .on_click(cx.listener(move |this, _, _, cx| { this.modal = Some(auto_modal); cx.notify(); }))))
+            .child(detail_area.child(ui::muted(service_detail))
+                .when_some(service_error_code, |area, code| area.child(ui::muted(format!("Windows 错误码 {code}"))))
+                .when(auto.paused, |area| area.child(ui::muted("已暂停，请查看日志。").text_color(rgb(ERROR)))))
     }
 
     fn log_panel(&mut self, cx: &mut Context<Self>) -> Div {
@@ -295,16 +288,18 @@ impl Dashboard {
                 .on_click(cx.listener(|this, _, _, cx| this.set_log_filter(Filter::Program, this.data.errors_only, cx))))
             .child(crate::gpui_log::filter_tab("service-logs", "服务", self.data.filter == Filter::Service)
                 .on_click(cx.listener(|this, _, _, cx| this.set_log_filter(Filter::Service, this.data.errors_only, cx))));
-        Self::card().min_h(px(0.))
-            .child(Self::label("运行记录").text_lg())
+        let exporting = self.data.export_receiver.is_some();
+        ui::card().min_h(px(0.))
+            .child(div().flex().items_center().justify_between()
+                .child(ui::heading("运行记录"))
+                .child(ui::loading_button("export-log", false, exporting).label("导出日志").icon(IconName::FileText)
+                    .on_click(cx.listener(|this, _, _, cx| { this.data.save(); cx.notify(); }))))
             .child(div().flex().items_center().gap_3()
                 .child(filters)
                 .child(div().flex_1())
                 .child(Checkbox::new("errors-only").label("仅错误").small().text_color(rgb(MUTED))
                     .checked(self.data.errors_only)
-                    .on_change(cx.listener(|this, checked, _, cx| this.set_log_filter(this.data.filter, *checked, cx))))
-                .child(Button::new("export-log").label("导出日志").outline().small().disabled(self.data.export_receiver.is_some())
-                    .on_click(cx.listener(|this, _, _, cx| { this.data.save(); cx.notify(); }))))
+                    .on_change(cx.listener(|this, checked, _, cx| this.set_log_filter(this.data.filter, *checked, cx)))))
             .child(crate::gpui_log::pane("log-scroll", &self.log_scroll, preview))
     }
     fn modal_view(&self, cx: &mut Context<Self>) -> Option<Div> {
@@ -314,29 +309,29 @@ impl Dashboard {
         let (title, detail) = match modal {
             MainModal::ExitDuringExport => ("日志正在导出", "退出可能中断日志导出。"),
             MainModal::SetUs => ("设置 US？", "只向当前适配器提交一次设置，然后复查状态。"),
-            MainModal::EnableAuto => ("开启自动应用？", "安装 Windows 服务；需要管理员权限。"),
+            MainModal::EnableAuto => ("开启自动应用？", "需要管理员权限安装 Windows 服务。"),
             MainModal::DisableAuto => ("关闭自动应用？", "卸载服务，保留日志。"),
             MainModal::CleanupAuto => ("继续清理服务残留？", "清理上次留下的安装文件，保留原程序旁的日志。"),
             MainModal::UpdateService if self.data.auto_state.is_some_and(|s| s.needs_repair) => ("修复自动应用服务？", "服务程序副本缺失。核对服务和安装目录归属后补齐副本，保留现有配置和日志。"),
             MainModal::UpdateService if self.data.auto_state.is_some_and(|s| s.needs_start) => ("重试启动服务？", "启动已更新的自动应用服务，处理当前连接的适配器。"),
             MainModal::UpdateService => ("更新服务副本？", "替换服务程序副本，保留现有配置和日志。"),
         };
-        Some(div().absolute().inset_0().occlude().bg(rgba(0x1f3445b0)).flex().items_center().justify_center()
-            .child(Self::card().w(px(470.)).gap_4()
-                .child(Self::label(title).text_xl())
-                .child(Self::muted(detail))
-                .when(blocked, |card| card.child(Self::muted(if matches!(modal, MainModal::SetUs)
+        Some(ui::overlay()
+            .child(ui::card().w(px(470.)).p_5().gap_4().shadow_lg()
+                .child(ui::heading(title).text_size(px(18.)))
+                .child(ui::muted(detail))
+                .child(div().min_h(px(20.)).when(blocked, |slot| slot.child(ui::muted(if matches!(modal, MainModal::SetUs)
                     && self.data.receiver.is_none() {
                     "当前设备状态无法设置，请关闭对话框并刷新设备。"
                 } else if self.data.receiver.is_none() {
                     "服务状态已变化或无法读取，请取消后重新确认。"
                 } else {
                     "当前操作尚未完成，请稍候再确认。"
-                }).id("confirm-wait").test_support()))
+                }).id("confirm-wait").test_support())))
                 .child(div().flex().gap_2().justify_end()
-                    .child(Button::new("cancel-confirm").label("取消")
+                    .child(ui::button("cancel-confirm", false).label("取消")
                         .on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                    .child(Button::new("accept-confirm").label(if exiting { "仍然退出" } else { "确认" }).primary().disabled(blocked)
+                    .child(ui::button("accept-confirm", blocked).label(if exiting { "仍然退出" } else { "确认" }).primary()
                         .on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx)))))))
     }
 
@@ -372,7 +367,9 @@ impl Dashboard {
         }
         let select = selector.state.clone();
         let trigger_focus = selector.trigger_focus.clone();
+        let disabled = selector.choices.is_empty() || self.data.receiver.is_some();
         div().w_full()
+            .when(disabled, |field| field.cursor_not_allowed())
             .on_mouse_down_out(move |_, window, cx| {
                 if trigger_focus.is_focused(window) {
                     window.blur(cx);
@@ -389,48 +386,42 @@ impl Dashboard {
             .child(Select::new(&selector.state).id("adapter-select").w_full()
                 .accessibility_label("Steam Frame USB 适配器")
                 .placeholder(if selector.choices.is_empty() { "" } else { "请选择 USB 适配器" })
-                .disabled(selector.choices.is_empty() || self.data.receiver.is_some()))
+                .disabled(disabled))
     }
 
     fn local_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let adapter_select = self.adapter_select(window, cx);
         let state = self.data.device_status.as_ref().map(status_summary)
             .unwrap_or_else(|| "国家：—　6 GHz：未读取".into());
-        let refresh_angle = if self.data.refreshing {
-            (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default().as_millis() % 840) as f32 * std::f32::consts::TAU / 840.0
-        } else { 0.0 };
+        let busy = self.data.receiver.is_some();
         let notice_color = match self.data.status_level {
             Level::Error => ERROR,
             Level::Warning => WARNING,
             Level::Info if self.data.receiver_status && self.data.device_status.is_some() => SUCCESS,
             Level::Info => MUTED,
         };
-        let device = Self::card()
+        let device = ui::card()
             .child(div().flex().justify_between().items_center()
-                .child(Self::label("USB 适配器").text_lg())
-                .child(Button::new("refresh").icon(Icon::default().data(include_bytes!("../assets/refresh.svg")).rotate(radians(refresh_angle))).outline()
+                .child(ui::heading("USB 适配器"))
+                .child(ui::loading_button("refresh", busy, self.data.refreshing).icon(ui::refresh_icon())
                     .accessibility_label("刷新设备")
                     .tooltip("刷新设备")
                     .on_click(cx.listener(|this, _, _, cx| { this.data.refresh(); cx.notify(); }))))
             .child(adapter_select)
-            .child(div().flex().items_center().gap_3()
-                .child(div().flex_1().flex().flex_wrap().items_center().gap_x_3()
-                    .child(Self::label(state))
-                    .when(self.data.receiver_status, |row| row.child(
-                        Self::label(self.data.status.clone()).text_color(rgb(notice_color)))))
-                .child(Button::new("set-us").label("设置 US").primary().flex_shrink_0()
-                    .disabled(!self.data.can_set_us())
+            .child(div().flex().items_center().gap_3().rounded(px(8.)).bg(rgb(INSET)).px_3().py_2()
+                .child(ui::label(state).font_semibold().flex_1())
+                .child(ui::button("set-us", !self.data.can_set_us()).label("设置 US").primary()
                     .on_click(cx.listener(|this, _, _, cx| {
                         if this.data.can_set_us() { this.modal = Some(MainModal::SetUs); cx.notify(); }
-                    }))));
-        div().size_full().p_4().flex().flex_col().gap_3()
-            .overflow_y_scrollbar().id("local-content")
+                    }))))
+            .child(div().flex().items_start().gap_2().h(px(38.))
+                .child(div().flex_1().min_w_0().h_full().pr_2().overflow_y_scrollbar()
+                    .child(ui::muted(self.data.status.clone()).text_color(rgb(notice_color))))
+                .child(ui::progress_slot(busy && !self.data.refreshing)));
+        ui::page("local-content")
             .child(device.flex_shrink_0())
             .child(self.automation_card(cx).flex_shrink_0())
-            .when(!self.data.receiver_status, |page| page.child(
-                Self::muted(self.data.status.clone()).text_color(rgb(notice_color))))
-            .child(self.log_panel(cx).min_h(px(300.)).flex_1())
+            .child(self.log_panel(cx).min_h(px(260.)).flex_1())
     }
 }
 
@@ -443,13 +434,13 @@ impl Render for Dashboard {
                     .hover(rgb(hover_color).into()).active(rgb(active_color).into()))
                 .rounded(px(0.)).size(px(40.))
         };
-        let titlebar = div().w_full().h(px(40.)).flex_shrink_0().bg(rgb(0xffffff)).flex()
-            .child(div().id("chrome-drag").h_full().flex_1().flex().items_center().gap_2().pl_4()
+        let titlebar = div().w_full().h(px(40.)).flex_shrink_0().bg(rgb(SURFACE)).flex()
+            .child(div().id("chrome-drag").h_full().flex_1().flex().items_center().gap_2().pl_5()
                 .child(img(Arc::new(Image::from_bytes(ImageFormat::Ico, include_bytes!("../assets/icon.ico").to_vec()))).size(px(24.)))
-                .child(Self::label(crate::window_title(self.data.demo)).font_semibold())
-                .child(Self::muted(format!("v{}", env!("CARGO_PKG_VERSION"))))
+                .child(ui::label(crate::window_title(self.data.demo)).font_semibold())
+                .child(ui::muted(format!("v{}", env!("CARGO_PKG_VERSION"))).text_size(px(12.)).ml_1())
                 .window_control_area(WindowControlArea::Drag))
-            .child(caption_button("chrome-minimize", "−", "最小化", 0xe8eef2, 0xd8e4ea)
+            .child(caption_button("chrome-minimize", "−", "最小化", INSET, BORDER)
                 .on_click(|_, window, _| window.minimize_window()))
             .child(caption_button("chrome-close", "×", "关闭", 0xffe1df, 0xffc9c5)
                 .on_click(cx.listener(|this, _, window, cx| {
@@ -457,9 +448,10 @@ impl Render for Dashboard {
                         window.remove_window();
                     }
                 })));
-        let tab = |id, label, page| crate::gpui_log::filter_tab(id, label, self.page == page).px_3();
-        let tabs = Tabs::new("settings-tabs").w_full().flex_shrink_0().bg(rgb(0xffffff))
-            .border_b_1().border_color(rgb(0xd8e4ea)).px_4().flex().gap_1()
+        let tab = |id, label, page| crate::gpui_log::filter_tab(id, label, self.page == page)
+            .h(px(34.)).text_size(px(14.)).px_4();
+        let tabs = Tabs::new("settings-tabs").w_full().flex_shrink_0().bg(rgb(SURFACE))
+            .border_b_1().border_color(rgb(BORDER)).px_5().py_2().flex().gap_2()
             .child(tab("local-tab", "本机设置", Page::Local).set_position(1, 3)
                 .on_click(cx.listener(|this, _, window, cx| this.show_local(window, cx))))
             .child(tab("headset-tab", "头显设置", Page::Headset).set_position(2, 3)
@@ -472,16 +464,17 @@ impl Render for Dashboard {
             Page::Diagnostics => self.diagnostics_page(cx).into_any_element(),
         };
         self.close_blocked = self.close_blocked && self.operations_pending(cx);
-        let mut view = div().size_full().relative().bg(rgb(0xf7fafc)).text_color(rgb(INK))
+        let mut view = div().size_full().relative().bg(rgb(CANVAS)).text_color(rgb(INK))
             .flex().flex_col()
             .child(titlebar)
-            .when(self.close_blocked, |view| view.child(
-                div().id("close-wait").px_5().py_2().bg(rgb(0xe7f4fb))
-                    .child(Self::muted("操作正在进行。请等待结果，再关闭窗口。"))
-                    .test_support()
-            ))
             .child(tabs)
-            .child(div().flex_1().min_h(px(0.)).overflow_hidden().child(page));
+            .child(div().flex_1().min_h(px(0.)).overflow_hidden().child(page))
+            .when(self.close_blocked, |view| view.child(
+                div().id("close-wait").absolute().top(px(44.)).right(px(20.))
+                    .px_3().py_2().rounded(px(7.)).bg(rgb(ui::TINT))
+                    .child(ui::muted("请等待操作完成后再关闭。"))
+                    .test_support()
+            ));
         if let Some(modal) = self.modal_view(cx) { view = view.child(modal); }
         view
     }
@@ -496,18 +489,7 @@ pub(crate) fn open(demo: bool, portable_logs: bool, title: &'static str) {
     let logger = worker.as_ref().map(|(log, _)| log.clone());
     gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
-        Theme::change(ThemeMode::Light, None, cx);
-        let theme = Theme::global_mut(cx);
-        let colors = &mut theme.colors;
-        colors.button_primary = rgb(ACCENT).into();
-        colors.button_primary_hover = rgb(0x125577).into();
-        colors.button_primary_active = rgb(0x0f4663).into();
-        colors.button_primary_foreground = rgb(0xffffff).into();
-        colors.border = rgb(BORDER).into();
-        theme.tokens = theme.colors.into();
-        // Windows UI font overrides can contain a visible space glyph (issue #5).
-        theme.font_family = "Segoe UI".into();
-        Theme::sync_base(cx);
+        ui::apply_theme(cx);
         Theme::set_scrollbar_mode(ScrollbarMode::Always, cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(720.), px(840.)), cx))),
@@ -954,6 +936,44 @@ mod interaction_tests {
         cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
         cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-c" });
         assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some(long_path.as_str()));
+    }
+
+    #[gpui_kit::test]
+    fn local_loading_keeps_action_and_log_bounds_stable(cx: &mut TestAppContext) {
+        let _lock = UI_TEST_LOCK.lock().unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            super::ui::apply_theme(cx);
+        });
+        let handle = cx.open_window(size(px(640.), px(720.)), |_, _| {
+            let mut data = App::empty(true);
+            data.auto_state = Some(Default::default());
+            Dashboard { data, modal: None, page: Page::Local, frame: None, adapter_selector: None, close_blocked: false, log_scroll: ScrollHandle::new() }
+        });
+        let bounds = |window: &gpui_kit::Window| {
+            ["refresh", "set-us", "toggle-auto", "export-log"]
+                .map(|id| window.find(id).bounds())
+        };
+        let before = cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            bounds(window)
+        }).unwrap();
+        let (device_tx, device_rx) = mpsc::channel();
+        let (export_tx, export_rx) = mpsc::channel();
+        handle.update(cx, |view, _, cx| {
+            view.data.receiver = Some(device_rx);
+            view.data.export_receiver = Some(export_rx);
+            view.data.refreshing = true;
+            view.data.busy_status("正在查找 Steam Frame 适配器…");
+            cx.notify();
+        }).unwrap();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(bounds(window), before);
+            window.click("toggle-auto", cx);
+        }).unwrap();
+        handle.update(cx, |view, _, _| assert!(view.modal.is_none())).unwrap();
+        drop((device_tx, export_tx));
     }
 
     #[gpui_kit::test]

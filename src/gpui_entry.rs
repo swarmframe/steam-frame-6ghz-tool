@@ -6,6 +6,7 @@ mod frame;
 mod gpui_frame;
 mod gpui_log;
 mod gpui_state;
+mod gpui_style;
 mod logs;
 mod paths;
 mod protocol;

@@ -51,7 +51,7 @@ impl Dashboard {
                     None if self.data.program_log.is_none() => "日志写入器不可用".into(),
                     None => "日志写入器已启动".into(),
                 };
-                format!("版本 {} · 程序正在运行 · {writer}。程序日志含操作汇总。", env!("CARGO_PKG_VERSION"))
+                format!("版本 {} · {writer}", env!("CARGO_PKG_VERSION"))
             }
             DiagnosticSource::Receiver => {
                 self.data.device_status.as_ref().map_or_else(|| {
@@ -130,74 +130,76 @@ impl Dashboard {
         } else if history.raw.is_empty() {
             "暂无可预览的日志".into()
         } else if history.errors == 0 && history.warnings == 0 {
-            "已读日志中未发现匹配的错误或警告".into()
+            "未发现错误或警告".into()
         } else {
-            format!("已读日志中识别到 {} 条错误、{} 条警告", history.errors, history.warnings)
+            format!("{} 条错误、{} 条警告", history.errors, history.warnings)
         };
         let opening = state.opening_directory();
         let path: SharedString = view.latest_file.as_ref()
             .map_or_else(|| "—".into(), |path| path.display().to_string().into());
-        let logs_panel = Self::card().min_h(px(280.)).flex_1()
+        let exporting = self.data.export_receiver.is_some();
+        let logs_panel = ui::card().min_h(px(280.)).flex_1()
             .child(div().flex().flex_wrap().items_center().gap_2()
-                .child(Self::label("日志预览").text_lg().flex_1())
+                .child(ui::heading("日志预览").flex_1())
                 .when(source == DiagnosticSource::WindowsService, |row| row
-                    .child(Button::new("diagnostics-export").label("导出程序和服务日志").small().outline()
-                        .disabled(self.data.export_receiver.is_some())
+                    .child(ui::loading_button("diagnostics-export", false, exporting)
+                        .label("导出程序和服务日志").icon(IconName::FileText)
                         .on_click(cx.listener(|this, _, _, cx| { this.data.save(); cx.notify(); }))))
                 .child(Checkbox::new("diagnostics-issues").label("只看异常").small()
                     .checked(state.issues_only)
                     .on_change(cx.listener(|this, checked, _, cx| this.set_diagnostic_filter(*checked, cx))))
-                .child(Button::new("diagnostics-folder")
-                    .label(if opening { "正在打开日志…" } else { "在资源管理器中打开" }).small().outline()
-                    .disabled(view.directory.is_none() || opening)
+                .child(ui::loading_button("diagnostics-folder", view.directory.is_none(), opening)
+                    .label("打开日志目录").icon(IconName::FolderOpen)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.data.diagnostics.open_directory(None);
                         cx.notify();
                     }))))
-            .child(Self::muted(format!("{summary}（预览最多显示最近 1,000 行、256 KiB）")))
-            .children(history.notes.iter().map(|note| Self::muted(note.clone()).text_color(rgb(0x8a4b08))))
-            .when(source == DiagnosticSource::WindowsService, |panel| panel
-                .when_some(self.data.export_notice.as_ref(), |panel, (message, level)| {
-                    panel.child(Self::muted(message.clone())
-                        .when(*level == Level::Error, |text| text.text_color(rgb(ERROR)))
-                        .when(*level == Level::Warning, |text| text.text_color(rgb(0x8a4b08))))
-                }))
-            .when_some(state.action_error.as_ref(), |panel, error| panel.child(Self::muted(error.clone()).text_color(rgb(ERROR))))
-            .child(div().flex().items_start().gap_1()
-                .child(Self::muted("日志文件：").flex_shrink_0())
+            .child(div().h(px(38.)).pr_2().overflow_y_scrollbar()
+                .child(ui::muted(format!("{summary} · 最近 1,000 行，最多 256 KiB")))
+                .when_some(state.action_error.as_ref(), |area, error| area.child(ui::muted(error.clone()).text_color(rgb(ERROR))))
+                .when(source == DiagnosticSource::WindowsService, |area| area
+                    .when_some(self.data.export_notice.as_ref(), |area, (message, level)| {
+                        area.child(ui::muted(message.clone())
+                            .when(*level == Level::Error, |text| text.text_color(rgb(ERROR)))
+                            .when(*level == Level::Warning, |text| text.text_color(rgb(WARNING))))
+                    }))
+                .children(history.notes.iter().map(|note| ui::muted(note.clone()).text_color(rgb(WARNING)))))
+            .child(div().flex().items_start().gap_2().rounded(px(7.)).bg(rgb(INSET)).px_2().py_1()
+                .child(ui::muted("日志文件").flex_shrink_0())
                 .child(div().id("diagnostic-path-text").test_support().flex_1().min_w_0().flex().flex_col()
                     .child(crate::gpui_log::text("diagnostic-log-path", [(path, Level::Info)])
                         .w_full().min_w_0().whitespace_normal())))
             .when(source != DiagnosticSource::WindowsService, |panel| panel
                 .children(state.legacy_directories().iter().enumerate().map(|(index, dir)| {
                     let location = dir.clone();
-                    Button::new(("diagnostic-legacy-folder", index)).small().outline()
+                    ui::button(("diagnostic-legacy-folder", index), opening).icon(IconName::FolderOpen)
                         .label(format!("打开旧日志目录：{}", dir.display()))
-                        .disabled(opening)
+                        .tooltip(dir.display().to_string())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.data.diagnostics.open_directory(Some(&location));
                             cx.notify();
                         }))
                 })))
             .child(crate::gpui_log::pane("diagnostics-log-scroll", scroll, preview));
-        div().size_full().p_4().flex().flex_col().gap_3().overflow_y_scrollbar().id("diagnostics-content")
-            .child(Self::card().flex_shrink_0()
+        ui::page("diagnostics-content")
+            .child(ui::card().flex_shrink_0()
                 .child(div().flex().items_center().justify_between().gap_2()
-                    .child(Self::label("运行诊断").text_lg())
-                    .child(Button::new("refresh-diagnostics").label("刷新本地日志").small().disabled(state.refreshing())
+                    .child(ui::heading("运行诊断"))
+                    .child(ui::loading_button("refresh-diagnostics", false, state.refreshing())
+                        .label("刷新本地日志").icon(ui::refresh_icon())
                         .on_click(cx.listener(|this, _, _, cx| { this.data.refresh_diagnostics(); cx.notify(); }))))
                 .child(sources)
-                .child(Self::label(status))
-                .when(self.data.demo, |card| card.child(Self::muted("演示模式 · 日志与状态为示例。")))
+                .child(div().h(px(46.)).rounded(px(8.)).bg(rgb(INSET)).px_3().py_1()
+                    .overflow_y_scrollbar().child(ui::label(status)))
+                .when(self.data.demo, |card| card.child(ui::muted("演示日志与状态")))
                 .when(source == DiagnosticSource::Receiver, |card| card.child(
-                    Button::new("diagnostics-refresh-receiver").label("刷新接收器状态").small()
-                        .disabled(self.data.receiver.is_some())
+                    ui::loading_button("diagnostics-refresh-receiver", self.data.receiver.is_some(), self.data.refreshing)
+                        .label("刷新接收器状态").icon(ui::refresh_icon()).self_start()
                         .on_click(cx.listener(|this, _, _, cx| { this.data.refresh(); cx.notify(); }))))
                 .when(source == DiagnosticSource::Watcher, |card| card
-                    .when_some(state.watcher_error.as_ref(), |card, error| card.child(Self::muted(error.clone()).text_color(rgb(ERROR))))
-                    .child(Self::muted("在头显设置中填写 SSH 信息，选择「诊断自启服务状态」。"))
-                    .child(Button::new("diagnostics-connect-headset").label("连接Steam Frame").small()
-                        .disabled(self.data.demo)
+                    .when_some(state.watcher_error.as_ref(), |card, error| card.child(ui::muted(error.clone()).text_color(rgb(ERROR))))
+                    .child(ui::muted("在头显设置中选择「诊断自启服务」。"))
+                    .child(ui::button("diagnostics-connect-headset", self.data.demo).label("连接 Steam Frame").self_start()
                         .on_click(cx.listener(|this, _, window, cx| this.show_headset(window, cx))))))
             .child(logs_panel)
     }
