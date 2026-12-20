@@ -64,6 +64,7 @@ pub struct FrameUi {
     error_dialog: Option<String>,
     service_export_dialog: Option<String>,
     lines: RecentLines,
+    log_revision: u64,
     pending_logs: RecentLines,
     log: Option<logs::GuiLog>,
     log_directory: Result<PathBuf, String>,
@@ -99,6 +100,7 @@ impl FrameUi {
             error_dialog: None,
             service_export_dialog: None,
             lines: RecentLines::default(),
+            log_revision: 0,
             pending_logs: RecentLines::default(),
             log: None,
             log_directory,
@@ -437,6 +439,7 @@ impl FrameUi {
     }
     fn record(&mut self, line: String) {
         self.lines.push(&line);
+        self.log_revision = self.log_revision.wrapping_add(1);
         self.pending_logs.push(&line);
         if let Some(log) = &self.log {
             let entry = format!("[{}] {line}", crate::backend::timestamp());

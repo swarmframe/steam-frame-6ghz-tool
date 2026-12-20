@@ -38,6 +38,7 @@ struct App {
     rows: Vec<ui_log::Row>,
     visible_rows: Vec<usize>,
     logs_dirty: bool,
+    activity_preview: Option<gpui_kit::base::TextView>,
     filter: Filter,
     errors_only: bool,
     confirm: Option<Adapter>,
@@ -84,6 +85,7 @@ impl App {
             rows: vec![],
             visible_rows: vec![],
             logs_dirty: true,
+            activity_preview: None,
             filter: Filter::All,
             errors_only: false,
             confirm: None,
@@ -637,6 +639,7 @@ impl App {
             })
             .map(|(i, _)| i)
             .collect();
+        self.activity_preview = None;
         self.logs_dirty = false;
     }
 }

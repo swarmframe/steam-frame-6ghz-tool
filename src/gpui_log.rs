@@ -1,5 +1,5 @@
 //! One selectable document per log pane; selection, copy and scrolling belong to GPUI Kit.
-use crate::ui_log::Level;
+use crate::ui_log::{self, Level, LocalTimeZone};
 use gpui_kit::{base::{InteractiveElementExt, Tab, Tabs, TextView, TextViewStyle, text::TextViewState}, App, AppContext, HighlightStyle, SharedString, StyleRefinement, Styled, rgb};
 use std::ops::Range;
 use gpui_kit::{Div, ElementId, ParentElement, ScrollHandle, StatefulInteractiveElement, InteractiveElement, div, px};
@@ -10,7 +10,7 @@ pub fn filter_tabs(id: &'static str) -> Tabs {
 }
 
 pub fn filter_tab(id: impl Into<ElementId>, label: &'static str, selected: bool) -> Tab {
-    Tab::new(id).selected(selected).h(px(32.)).px_2().text_sm()
+    Tab::new(id).selected(selected).h(px(32.)).px_2().text_sm().rounded_t(px(4.))
         .border_b_2().border_color(rgb(0xffffff)).text_color(rgb(0x526c7c))
         .styles(|styles| styles.selected(|style| {
             style.border_color(rgb(0x176b91)).text_color(rgb(0x176b91)).bg(rgb(0xe7f4fb))
@@ -49,16 +49,54 @@ struct LogDocument {
     highlights: Vec<(Range<usize>, HighlightStyle)>,
 }
 
+fn timestamp_range(line: &str) -> Option<Range<usize>> {
+    let (start, delimiter) = if line.starts_with('[') {
+        (1, "] ")
+    } else if line.starts_with("头显 ") {
+        // Header of a saved SteamOS watcher snapshot.
+        let (prefix, _) = line.split_once(" · ")?;
+        (prefix.len() + " · ".len(), " ")
+    } else {
+        (0, " ")
+    };
+    let stamp = ui_log::utc_timestamp_prefix(&line[start..])?;
+    let end = start + stamp.len();
+    (line[end..].starts_with(delimiter) || (delimiter == " " && end == line.len())).then_some(start..end)
+}
+
+fn append_text(text: &mut String, line: &str) {
+    if line.contains('\r') {
+        text.push_str(&line.replace("\r\n", "\n").replace('\r', "\n"));
+    } else {
+        text.push_str(line);
+    }
+}
+
 fn document(rows: impl IntoIterator<Item = (impl AsRef<str>, Level)>) -> LogDocument {
     let mut text = String::new();
     let mut highlights = Vec::new();
+    let mut time_zone = None;
+    let mut previous_stamp = String::new();
+    let mut local_stamp = String::new();
+    let timestamp_style = HighlightStyle { color: Some(rgb(0x526c7c).into()), ..Default::default() };
     for (line, level) in rows {
-        let start = text.len();
         let line = line.as_ref();
-        if line.contains('\r') {
-            text.push_str(&line.replace("\r\n", "\n").replace('\r', "\n"));
+        let mut start = text.len();
+        if let Some(range) = timestamp_range(line) {
+            let stamp = &line[range.clone()];
+            if stamp != previous_stamp {
+                previous_stamp.clear();
+                previous_stamp.push_str(stamp);
+                local_stamp = time_zone.get_or_insert_with(LocalTimeZone::current).format(stamp);
+            }
+            text.push_str(&line[..range.start]);
+            let timestamp_start = text.len();
+            text.push_str(&local_stamp);
+            highlights.push((timestamp_start..text.len(), timestamp_style.clone()));
+            start = text.len();
+            append_text(&mut text, &line[range.end..]);
         } else {
-            text.push_str(line);
+            append_text(&mut text, line);
         }
         let color = match level {
             Level::Info => None,
@@ -125,6 +163,38 @@ mod tests {
         assert_eq!(highlights[0].1.color, Some(rgb(0x916000).into()));
         assert_eq!(&body[highlights[1].0.clone()], "[ERROR] 错误");
         assert_eq!(highlights[1].1.color, Some(rgb(0xb42318).into()));
+    }
+
+    #[test]
+    fn localized_timestamps_use_their_own_highlight() {
+        let desktop = "2026-12-10T00:00:01.500Z";
+        let watcher = "2026-12-10T00:00:02Z";
+        let warn = format!("[{desktop}] [WARN] 未验证");
+        let error = format!("{watcher} [ERROR] 检查失败");
+        let info = format!("{desktop}  程序  设备已连接");
+        let literal = format!("命令输出包含 {watcher}");
+        let document = document([
+            (&warn, Level::Warning), (&error, Level::Error),
+            (&info, Level::Info), (&literal, Level::Info),
+        ]);
+        let body = &document.source[document.body];
+        let desktop_local = ui_log::local_time(desktop);
+        let watcher_local = ui_log::local_time(watcher);
+        assert_eq!(body, format!(
+            "[{desktop_local}] [WARN] 未验证\n{watcher_local} [ERROR] 检查失败\n{desktop_local}  程序  设备已连接\n{literal}"
+        ));
+        let marked = document.highlights.iter().map(|(range, style)| {
+            (&body[range.clone()], style.color)
+        }).collect::<Vec<_>>();
+        assert_eq!(marked, [
+            (desktop_local.as_str(), Some(rgb(0x526c7c).into())),
+            ("] [WARN] 未验证", Some(rgb(0x916000).into())),
+            (watcher_local.as_str(), Some(rgb(0x526c7c).into())),
+            (" [ERROR] 检查失败", Some(rgb(0xb42318).into())),
+            (desktop_local.as_str(), Some(rgb(0x526c7c).into())),
+        ]);
+        assert!(timestamp_range("[2026-12-10T00:00:02Z").is_none());
+        assert!(timestamp_range("2026-12-10T00:00:02Zoo").is_none());
     }
 
     #[gpui_kit::test]

@@ -16,6 +16,7 @@ pub(crate) struct FrameView {
     password_load: Option<Task<()>>,
     visible: bool,
     result_scroll: ScrollHandle,
+    result_preview: Option<(u64, gpui_kit::base::TextView)>,
     export_receiver: Option<Receiver<logs::ExportResult>>,
     service_export_receiver: Option<Receiver<Result<Option<std::path::PathBuf>, String>>>,
 }
@@ -55,6 +56,7 @@ impl FrameView {
             password_load: None,
             visible: true,
             result_scroll: ScrollHandle::new(),
+            result_preview: None,
             export_receiver: None,
             service_export_receiver: None,
         };
@@ -290,8 +292,8 @@ impl FrameView {
     fn label(text: impl Into<SharedString>) -> Div { div().text_color(rgb(INK)).child(text.into()) }
     fn muted(text: impl Into<SharedString>) -> Div { div().text_color(rgb(MUTED)).text_sm().child(text.into()) }
     fn action_row(label: &'static str) -> Div {
-        div().flex().items_center().justify_between().gap_3()
-            .child(Self::label(label))
+        div().flex().items_center().gap_3()
+            .child(Self::muted(label).w(px(64.)).flex_shrink_0())
     }
 
 }
@@ -349,32 +351,41 @@ impl Render for FrameView {
                 .child(div().flex().gap_3()
                     .child(div().flex_1().min_w(px(0.)).flex().flex_col().gap_1().child(Self::label("用户名")).child(Self::input("username", &self.username, busy, cx)))
                     .child(div().flex_1().min_w(px(0.)).flex().flex_col().gap_1().child(Self::label("SSH 密码")).child(Self::input("ssh-password", &self.password, busy, cx))))
-                .child(div().mt_2().flex().flex_col().gap_2()
+                .child(div().mt_2().border_t_1().border_color(rgb(0xd8e4ea)).pt_3().flex().flex_col().gap_2()
                     .child(Self::action_row("日志")
                         .child(Button::new("export-service-log").label("导出头显日志")
                             .outline().small().disabled(busy || self.workflow.demo)
                             .on_click(cx.listener(|this, _, window, cx| this.export_service_log(window, cx)))))
                     .child(Self::action_row("自启服务")
-                        .child(div().flex().gap_2()
-                            .child(Button::new("uninstall-headset-service").label("卸载头显自启服务")
-                                .danger().outline().small().disabled(busy || self.workflow.demo)
-                                .on_click(cx.listener(|this, _, window, cx| this.run_probe(FrameAction::Uninstall, window, cx))))
+                        .child(div().flex().flex_wrap().gap_2()
                             .child(Button::new("diagnose-watcher").label("诊断自启服务状态")
                                 .outline().small().disabled(busy || self.workflow.demo)
-                                .on_click(cx.listener(|this, _, window, cx| this.run_probe(FrameAction::Diagnose, window, cx))))))
+                                .on_click(cx.listener(|this, _, window, cx| this.run_probe(FrameAction::Diagnose, window, cx))))
+                            .child(Button::new("uninstall-headset-service").label("卸载头显自启服务")
+                                .ghost().small().disabled(busy || self.workflow.demo)
+                                .on_click(cx.listener(|this, _, window, cx| this.run_probe(FrameAction::Uninstall, window, cx))))))
                     .child(Self::action_row("一键设置")
                         .child(Button::new("probe").label("一键设置头显地区")
                             .primary().small().disabled(busy || self.workflow.demo)
                             .on_click(cx.listener(|this, _, window, cx| this.run_probe(FrameAction::Setup, window, cx)))))));
-        let lines = crate::gpui_log::text("headset-log-text", self.workflow.lines.iter()
-            .map(|line| (line.as_str(), crate::diagnostics::severity(line))));
+        if self.result_preview.as_ref().is_some_and(|(revision, _)| *revision != self.workflow.log_revision) {
+            self.result_preview = None;
+        }
+        let (_, lines) = self.result_preview.get_or_insert_with(|| {
+            let rows = self.workflow.lines.iter().flat_map(|record| record.split('\n'))
+                .map(|line| {
+                    let line = line.strip_suffix('\r').unwrap_or(line);
+                    (line, crate::diagnostics::severity(line))
+                });
+            (self.workflow.log_revision, crate::gpui_log::text("headset-log-text", rows))
+        });
         let body = body.child(Self::card().max_w(px(760.)).min_h(px(210.)).flex_1()
             .child(div().flex().items_center().justify_between()
                 .child(Self::label("执行日志").text_lg())
                 .child(Button::new("export-headset-log").label("导出日志").outline().small().disabled(self.export_receiver.is_some())
                     .on_click(cx.listener(|this, _, _, cx| { this.export_log(); cx.notify(); }))))
             .when(!self.workflow.status_error && !workflow_status.is_empty(), |card| card.child(Self::muted(workflow_status)))
-            .child(crate::gpui_log::pane("frame-results", &self.result_scroll, lines)));
+            .child(crate::gpui_log::pane("frame-results", &self.result_scroll, lines.clone())));
         let mut page = div().size_full().relative().bg(rgb(0xf7fafc)).child(body);
         if let Some((action, ip, user, fingerprint, previous)) = preview {
             let uninstall = action == FrameAction::Uninstall;

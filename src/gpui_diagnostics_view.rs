@@ -135,6 +135,8 @@ impl Dashboard {
             format!("已读日志中识别到 {} 条错误、{} 条警告", history.errors, history.warnings)
         };
         let opening = state.opening_directory();
+        let path: SharedString = view.latest_file.as_ref()
+            .map_or_else(|| "—".into(), |path| path.display().to_string().into());
         let logs_panel = Self::card().min_h(px(280.)).flex_1()
             .child(div().flex().flex_wrap().items_center().gap_2()
                 .child(Self::label("日志预览").text_lg().flex_1())
@@ -163,10 +165,9 @@ impl Dashboard {
             .when_some(state.action_error.as_ref(), |panel, error| panel.child(Self::muted(error.clone()).text_color(rgb(ERROR))))
             .child(div().flex().items_start().gap_1()
                 .child(Self::muted("日志文件：").flex_shrink_0())
-                .child(div().id("diagnostic-path-text").test_support().flex_1().min_w(px(0.))
-                    .child(crate::gpui_log::text("diagnostic-log-path", [
-                        (view.latest_file.as_ref().map_or_else(|| "—".into(), |path| path.display().to_string()), Level::Info),
-                    ]))))
+                .child(div().id("diagnostic-path-text").test_support().flex_1().min_w_0().flex().flex_col()
+                    .child(crate::gpui_log::text("diagnostic-log-path", [(path, Level::Info)])
+                        .w_full().min_w_0().whitespace_normal())))
             .when(source != DiagnosticSource::WindowsService, |panel| panel
                 .children(state.legacy_directories().iter().enumerate().map(|(index, dir)| {
                     let location = dir.clone();

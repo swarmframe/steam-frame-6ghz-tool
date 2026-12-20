@@ -1,4 +1,22 @@
 //! Presentation of current-program and retained-service logs; no device access.
+use aho_corasick::AhoCorasick;
+use std::sync::LazyLock;
+use windows_sys::Win32::{
+    Foundation::SYSTEMTIME,
+    System::Time::{
+        DYNAMIC_TIME_ZONE_INFORMATION, GetDynamicTimeZoneInformation, SystemTimeToTzSpecificLocalTimeEx,
+        TIME_ZONE_ID_INVALID,
+    },
+};
+
+static ERROR_MARKERS: LazyLock<AhoCorasick> = LazyLock::new(|| {
+    AhoCorasick::new([
+        "[ERROR]", "Err(", "uncertain=true", "权限不足", "拒绝访问", "操作结果不确定",
+        "执行中断", "意外终止", "自动应用已暂停", "自动应用暂停", "超时；", "本次失败",
+        "失败：", "失败 /", "失败:", "错误：", "错误 ", "Error:", "error:", "Permission denied",
+        "No such file or directory",
+    ]).expect("valid log error markers")
+});
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Level {
     #[default]
@@ -48,33 +66,9 @@ pub fn level(text: &str) -> Level {
         return Level::Warning;
     }
     if text.starts_with("panic role=")
-        || text.contains("[ERROR]")
         || text.strip_prefix("[exit ").and_then(|s| s.strip_suffix(']'))
             .and_then(|s| s.parse::<i32>().ok()).is_some_and(|code| code != 0)
-        || text.contains("Err(")
-        || text.contains("uncertain=true")
-        || [
-            "权限不足",
-            "拒绝访问",
-            "操作结果不确定",
-            "执行中断",
-            "意外终止",
-            "自动应用已暂停",
-            "自动应用暂停",
-            "超时；",
-            "本次失败",
-            "失败：",
-            "失败 /",
-            "失败:",
-            "错误：",
-            "错误 ",
-            "Error:",
-            "error:",
-            "Permission denied",
-            "No such file or directory",
-        ]
-        .iter()
-        .any(|s| text.contains(s))
+        || ERROR_MARKERS.is_match(text)
         || text.split("result=").skip(1).any(|s| {
             s.split(|c: char| !c.is_ascii_digit())
                 .next()
@@ -100,21 +94,20 @@ fn parse(log: &crate::logs::RecentLines, source: Source) -> Vec<Row> {
         if line.starts_with("--- ") && line.ends_with(" ---") {
             continue;
         }
-        let timestamp = line
-            .strip_prefix('[')
-            .and_then(|s| s.split_once("] "))
-            .filter(|(stamp, _)| {
-                stamp.len() == 24 && stamp.ends_with('Z') && stamp.as_bytes()[10] == b'T'
+        let timestamp = line.strip_prefix('[')
+            .and_then(|line| {
+                let stamp = utc_timestamp_prefix(line)?;
+                let body = line[stamp.len()..].strip_prefix("] ")?;
+                Some((stamp, body))
             });
-        let body = if let Some((stamp, body)) = timestamp {
+        let (body, severity) = if let Some((stamp, body)) = timestamp {
             time = stamp.to_owned();
             inherited = level(body);
-            body
+            (body, inherited)
         } else {
-            line
+            let own = level(line);
+            (line, if own == Level::Info { inherited } else { own })
         };
-        let own = level(body);
-        let severity = if own == Level::Info { inherited } else { own };
         rows.push(Row {
             time: time.clone(),
             source,
@@ -136,25 +129,59 @@ pub fn merge(program: &crate::logs::RecentLines, service: &crate::logs::RecentLi
     rows
 }
 
+/// The UTC prefixes emitted by the desktop logger and the SteamOS watcher.
+pub fn utc_timestamp_prefix(text: &str) -> Option<&str> {
+    let bytes = text.as_bytes();
+    let end = match bytes.get(19..)? {
+        [b'Z', ..] => 20,
+        [b'.', a, b, c, b'Z', ..] if [a, b, c].iter().all(|digit| digit.is_ascii_digit()) => 24,
+        _ => return None,
+    };
+    bytes[..19].iter().zip(b"0000-00-00T00:00:00").all(|(&byte, &expected)| {
+        if expected == b'0' { byte.is_ascii_digit() } else { byte == expected }
+    }).then(|| &text[..end])
+}
+
+/// Read the Windows time zone once per preview so all rows use the same settings.
+pub struct LocalTimeZone(Option<DYNAMIC_TIME_ZONE_INFORMATION>);
+
+impl LocalTimeZone {
+    pub fn current() -> Self {
+        let mut info = DYNAMIC_TIME_ZONE_INFORMATION::default();
+        let result = unsafe { GetDynamicTimeZoneInformation(&mut info) };
+        Self((result != TIME_ZONE_ID_INVALID).then_some(info))
+    }
+
+    pub fn format(&self, stamp: &str) -> String {
+        let Some(info) = self.0.as_ref() else {
+            return stamp.to_owned();
+        };
+        if utc_timestamp_prefix(stamp) != Some(stamp) {
+            return stamp.to_owned();
+        }
+        let part = |start, end| stamp[start..end].parse().expect("validated timestamp digits");
+        let utc = SYSTEMTIME {
+            wYear: part(0, 4), wMonth: part(5, 7), wDayOfWeek: 0,
+            wDay: part(8, 10), wHour: part(11, 13), wMinute: part(14, 16),
+            wSecond: part(17, 19), wMilliseconds: if stamp.len() == 24 { part(20, 23) } else { 0 },
+        };
+        let mut local = utc;
+        if unsafe { SystemTimeToTzSpecificLocalTimeEx(info, &utc, &mut local) } == 0 {
+            return stamp.to_owned();
+        }
+        let mut time = format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+            local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute, local.wSecond);
+        if stamp.len() == 24 {
+            use std::fmt::Write as _;
+            let _ = write!(time, ".{:03}", local.wMilliseconds);
+        }
+        time
+    }
+}
+
 /// Convert a stored UTC timestamp for display only; exported logs remain UTC.
 pub fn local_time(stamp: &str) -> String {
-    use windows_sys::Win32::{Foundation::SYSTEMTIME, System::Time::SystemTimeToTzSpecificLocalTime};
-    let parsed = || -> Option<SYSTEMTIME> {
-        if stamp.len() != 24 || !stamp.ends_with('Z') { return None; }
-        let part = |start, end| stamp.get(start..end)?.parse().ok();
-        Some(SYSTEMTIME {
-            wYear: part(0, 4)?, wMonth: part(5, 7)?, wDayOfWeek: 0,
-            wDay: part(8, 10)?, wHour: part(11, 13)?, wMinute: part(14, 16)?,
-            wSecond: part(17, 19)?, wMilliseconds: part(20, 23)?,
-        })
-    };
-    let Some(utc) = parsed() else { return stamp.to_owned(); };
-    let mut local = utc;
-    if unsafe { SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) } == 0 {
-        return stamp.to_owned();
-    }
-    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}",
-        local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute, local.wSecond, local.wMilliseconds)
+    LocalTimeZone::current().format(stamp)
 }
 
 #[cfg(test)]

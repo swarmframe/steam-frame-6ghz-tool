@@ -1,6 +1,6 @@
 use gpui_kit::{prelude::*, *};
-use gpui_kit::component::{Disableable, Icon, IndexPath, Root, Sizable, TitleBar, button::{Button, ButtonVariants}, checkbox::Checkbox, scroll::{ScrollableElement, ScrollbarMode}};
-use gpui_kit::base::{Tab, Tabs};
+use gpui_kit::component::{Disableable, Icon, IndexPath, Root, Sizable, TitleBar, button::{Button, ButtonCustomVariant, ButtonVariants}, checkbox::Checkbox, scroll::{ScrollableElement, ScrollbarMode}};
+use gpui_kit::base::{StyledExt, Tabs};
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use std::sync::Arc;
@@ -31,6 +31,7 @@ impl SelectItem for AdapterChoice {
 struct AdapterSelector {
     choices: Vec<AdapterChoice>,
     state: Entity<SelectState<Vec<AdapterChoice>>>,
+    trigger_focus: FocusHandle,
 }
 
 pub(crate) struct Dashboard {
@@ -279,12 +280,14 @@ impl Dashboard {
             .when(auto.paused, |card| card.child(div().text_color(rgb(ERROR)).child("已暂停，请查看日志。")))
     }
 
-    fn log_panel(&self, cx: &mut Context<Self>) -> Div {
-        let log_rows = self.data.visible_rows.iter().map(|&index| {
-            let row = &self.data.rows[index];
-            let source = row.source.label();
-            (format!("{}  {}  {}", ui_log::local_time(&row.time), source, row.text), row.level)
-        });
+    fn log_panel(&mut self, cx: &mut Context<Self>) -> Div {
+        let preview = self.data.activity_preview.get_or_insert_with(|| {
+            let rows = self.data.visible_rows.iter().map(|&index| {
+                let row = &self.data.rows[index];
+                (format!("{}  {}  {}", row.time, row.source.label(), row.text), row.level)
+            });
+            crate::gpui_log::text("activity-text", rows)
+        }).clone();
         let filters = crate::gpui_log::filter_tabs("activity-sources")
             .child(crate::gpui_log::filter_tab("all-logs", "全部", self.data.filter == Filter::All)
                 .on_click(cx.listener(|this, _, _, cx| this.set_log_filter(Filter::All, this.data.errors_only, cx))))
@@ -302,8 +305,7 @@ impl Dashboard {
                     .on_change(cx.listener(|this, checked, _, cx| this.set_log_filter(this.data.filter, *checked, cx))))
                 .child(Button::new("export-log").label("导出日志").outline().small().disabled(self.data.export_receiver.is_some())
                     .on_click(cx.listener(|this, _, _, cx| { this.data.save(); cx.notify(); }))))
-            .child(crate::gpui_log::pane("log-scroll", &self.log_scroll,
-                crate::gpui_log::text("activity-text", log_rows)))
+            .child(crate::gpui_log::pane("log-scroll", &self.log_scroll, preview))
     }
     fn modal_view(&self, cx: &mut Context<Self>) -> Option<Div> {
         let exiting = matches!(self.modal, Some(MainModal::ExitDuringExport));
@@ -338,7 +340,7 @@ impl Dashboard {
                         .on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx)))))))
     }
 
-    fn adapter_select(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Select<Vec<AdapterChoice>> {
+    fn adapter_select(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let choices: Vec<_> = self.data.adapters.iter().map(|adapter| AdapterChoice {
             id: adapter.id.clone(),
             label: adapter_label(adapter, &self.data.adapters).into(),
@@ -355,7 +357,8 @@ impl Dashboard {
                     cx.notify();
                 }
             }).detach();
-            AdapterSelector { choices: choices.clone(), state }
+            let trigger_focus = state.focus_handle(cx);
+            AdapterSelector { choices: choices.clone(), state, trigger_focus }
         });
         let choices_changed = selector.choices != choices;
         if choices_changed || selector.state.read(cx).selected_value() != selected_id {
@@ -367,10 +370,26 @@ impl Dashboard {
             });
             selector.choices = choices;
         }
-        Select::new(&selector.state).id("adapter-select").w_full()
-            .accessibility_label("Steam Frame USB 适配器")
-            .placeholder(if selector.choices.is_empty() { "" } else { "请选择 USB 适配器" })
-            .disabled(selector.choices.is_empty() || self.data.receiver.is_some())
+        let select = selector.state.clone();
+        let trigger_focus = selector.trigger_focus.clone();
+        div().w_full()
+            .on_mouse_down_out(move |_, window, cx| {
+                if trigger_focus.is_focused(window) {
+                    window.blur(cx);
+                } else if select.focus_handle(cx).contains_focused(window, cx) {
+                    // The popup restores focus to the trigger when dismissed.
+                    let trigger_focus = trigger_focus.clone();
+                    window.defer(cx, move |window, cx| {
+                        if trigger_focus.is_focused(window) {
+                            window.blur(cx);
+                        }
+                    });
+                }
+            })
+            .child(Select::new(&selector.state).id("adapter-select").w_full()
+                .accessibility_label("Steam Frame USB 适配器")
+                .placeholder(if selector.choices.is_empty() { "" } else { "请选择 USB 适配器" })
+                .disabled(selector.choices.is_empty() || self.data.receiver.is_some()))
     }
 
     fn local_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -399,7 +418,7 @@ impl Dashboard {
                 .child(div().flex_1().flex().flex_wrap().items_center().gap_x_3()
                     .child(Self::label(state))
                     .when(self.data.receiver_status, |row| row.child(
-                        Self::muted(self.data.status.clone()).text_color(rgb(notice_color)))))
+                        Self::label(self.data.status.clone()).text_color(rgb(notice_color)))))
                 .child(Button::new("set-us").label("设置 US").primary().flex_shrink_0()
                     .disabled(!self.data.can_set_us())
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -418,29 +437,29 @@ impl Dashboard {
 impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.data.rebuild_logs();
-        let titlebar = div().w_full().h(px(58.)).flex_shrink_0().bg(rgb(0xffffff))
-            .flex().items_center().gap_2()
-            .child(div().id("chrome-drag").h_full().flex_1().flex().items_center().gap_3().pl_5()
-                .child(img(Arc::new(Image::from_bytes(ImageFormat::Ico, include_bytes!("../assets/icon.ico").to_vec()))).size(px(34.)))
-                .child(Self::label(crate::window_title(self.data.demo)).text_lg())
+        let caption_button = |id, glyph, label, hover_color, active_color| {
+            Button::new(id).label(glyph).accessibility_label(label)
+                .custom(ButtonCustomVariant::new(cx).foreground(rgb(INK).into())
+                    .hover(rgb(hover_color).into()).active(rgb(active_color).into()))
+                .rounded(px(0.)).size(px(40.))
+        };
+        let titlebar = div().w_full().h(px(40.)).flex_shrink_0().bg(rgb(0xffffff)).flex()
+            .child(div().id("chrome-drag").h_full().flex_1().flex().items_center().gap_2().pl_4()
+                .child(img(Arc::new(Image::from_bytes(ImageFormat::Ico, include_bytes!("../assets/icon.ico").to_vec()))).size(px(24.)))
+                .child(Self::label(crate::window_title(self.data.demo)).font_semibold())
                 .child(Self::muted(format!("v{}", env!("CARGO_PKG_VERSION"))))
                 .window_control_area(WindowControlArea::Drag))
-            .child(Button::new("chrome-minimize").label("−").outline().small().accessibility_label("最小化")
+            .child(caption_button("chrome-minimize", "−", "最小化", 0xe8eef2, 0xd8e4ea)
                 .on_click(|_, window, _| window.minimize_window()))
-            .child(Button::new("chrome-close").label("×").outline().small().accessibility_label("关闭")
+            .child(caption_button("chrome-close", "×", "关闭", 0xffe1df, 0xffc9c5)
                 .on_click(cx.listener(|this, _, window, cx| {
                     if this.can_close(window, cx) {
                         window.remove_window();
                     }
-                })))
-            .child(div().w(px(4.)));
-        let tab = |id, label, page| Tab::new(id).selected(self.page == page)
-            .px_4().h_full().border_b_2().border_color(rgb(0xffffff)).text_color(rgb(MUTED))
-            .styles(|styles| styles.selected(|style| style.border_color(rgb(ACCENT)).text_color(rgb(INK))))
-            .hover(|style| style.bg(rgb(0xf0f4f7)))
-            .child(label);
-        let tabs = Tabs::new("settings-tabs").w_full().h(px(48.)).flex_shrink_0().bg(rgb(0xffffff))
-            .border_b_1().border_color(rgb(0xd8e4ea)).px_5().flex().gap_2()
+                })));
+        let tab = |id, label, page| crate::gpui_log::filter_tab(id, label, self.page == page).px_3();
+        let tabs = Tabs::new("settings-tabs").w_full().flex_shrink_0().bg(rgb(0xffffff))
+            .border_b_1().border_color(rgb(0xd8e4ea)).px_4().flex().gap_1()
             .child(tab("local-tab", "本机设置", Page::Local).set_position(1, 3)
                 .on_click(cx.listener(|this, _, window, cx| this.show_local(window, cx))))
             .child(tab("headset-tab", "头显设置", Page::Headset).set_position(2, 3)
@@ -770,6 +789,13 @@ mod interaction_tests {
         });
         cx.update_window(handle.into(), |_, window, cx| {
             window.render_frame(cx);
+            let minimize = window.find("chrome-minimize").bounds();
+            let close = window.find("chrome-close").bounds();
+            assert_eq!(close.size, size(px(40.), px(40.)));
+            assert_eq!(close.top(), px(0.));
+            assert_eq!(close.right(), px(720.));
+            assert_eq!(minimize.right(), close.left());
+            assert_eq!(minimize.size, close.size);
             window.click("chrome-close", cx);
             window.render_frame(cx);
             assert!(window.find("close-wait").visible());
@@ -881,6 +907,8 @@ mod interaction_tests {
         let _lock = UI_TEST_LOCK.lock().unwrap();
         cx.update(gpui_kit::init);
         let sample = r"C:\Logs\watcher-test.log";
+        let long_path = format!(r"C:\Logs\{}\watcher-test.log", "directory".repeat(28));
+        let mut dashboard = None;
         let handle = cx.open_window(size(px(720.), px(840.)), |window, cx| {
             let mut data = App::empty(true);
             data.diagnostics.source = Source::Watcher;
@@ -892,6 +920,7 @@ mod interaction_tests {
                 data, modal: None, page: Page::Diagnostics, frame: None,
                 adapter_selector: None, close_blocked: false, log_scroll: ScrollHandle::new(),
             });
+            dashboard = Some(view.clone());
             gpui_kit::component::Root::new(view, window, cx)
         });
         let mut cx = VisualTestContext::from_window(handle.into(), cx);
@@ -906,6 +935,25 @@ mod interaction_tests {
         cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
         cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-c" });
         assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some(sample));
+
+        let wrapped = cx.update(|window, cx| {
+            dashboard.unwrap().update(cx, |dashboard, cx| {
+                dashboard.data.diagnostics.watcher.as_mut().unwrap().view.latest_file =
+                    Some(long_path.clone().into());
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window.find("diagnostic-path-text").bounds()
+        });
+        assert!(wrapped.size.height > bounds.size.height, "long unbroken paths should wrap");
+        assert_eq!(wrapped.size.width, bounds.size.width);
+        let start = point(wrapped.left() + px(1.), wrapped.top() + bounds.size.height / 2.);
+        let end = point(wrapped.right() - px(1.), wrapped.bottom() - bounds.size.height / 2.);
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-c" });
+        assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some(long_path.as_str()));
     }
 
     #[gpui_kit::test]
@@ -952,6 +1000,8 @@ mod interaction_tests {
 
     #[gpui_kit::test]
     fn adapter_selector_is_empty_when_disabled_and_opens_with_one_adapter(cx: &mut TestAppContext) {
+        use gpui_kit::{Modifiers, MouseButton, VisualTestContext};
+
         let _lock = UI_TEST_LOCK.lock().unwrap();
         cx.update(gpui_kit::init);
         let handle = cx.open_window(size(px(720.), px(840.)), |_, _| Dashboard {
@@ -969,11 +1019,31 @@ mod interaction_tests {
             view.data.selected = Some(0);
             cx.notify();
         }).unwrap();
-        cx.update_window(handle.into(), |_, window, cx| {
+        let root = handle.root(cx).unwrap();
+        let mut cx = VisualTestContext::from_window(handle.into(), cx);
+        let trigger = cx.update(|window, cx| {
             window.render_frame(cx);
             window.click("adapter-select", cx);
             window.render_frame(cx);
             assert_eq!(window.find("adapter-select").expanded(), Some(true));
-        }).unwrap();
+            root.read(cx).adapter_selector.as_ref().unwrap().trigger_focus.clone()
+        });
+        let outside = point(px(8.), px(180.));
+        for was_open in [true, false] {
+            if !was_open {
+                cx.update(|window, cx| {
+                    trigger.focus(window, cx);
+                    window.render_frame(cx);
+                    assert!(trigger.is_focused(window));
+                });
+            }
+            cx.simulate_mouse_down(outside, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_up(outside, MouseButton::Left, Modifiers::default());
+            cx.update(|window, cx| {
+                window.render_frame(cx);
+                assert_eq!(window.find("adapter-select").expanded(), Some(false));
+                assert!(!trigger.is_focused(window), "outside click left focus on the selector");
+            });
+        }
     }
 }

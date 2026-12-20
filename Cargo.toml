@@ -12,6 +12,7 @@ name = "steam-frame-6ghz-tool"
 path = "src/gpui_entry.rs"
 
 [dependencies]
+aho-corasick = "1"
 base64 = "0.23"
 dirs = "6"
 gpui-kit = "=0.6.6"

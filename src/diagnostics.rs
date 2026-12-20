@@ -1,5 +1,13 @@
 use crate::{logs::{self, GuiLog, RecentLines}, service, ui_log::{self, Level}};
-use std::{io::Write, path::{Path, PathBuf}, sync::{Arc, mpsc::{self, Receiver}}, thread};
+use aho_corasick::{AhoCorasick, AhoCorasickBuilder};
+use std::{io::Write, path::{Path, PathBuf}, sync::{Arc, LazyLock, mpsc::{self, Receiver}}, thread};
+
+static ERROR_MARKERS: LazyLock<AhoCorasick> = LazyLock::new(|| {
+    AhoCorasickBuilder::new().ascii_case_insensitive(true).build([
+        "timed out", "connection refused", "connection reset", " failed with result ",
+        " main process exited, ", "失败。", "超时，",
+    ]).expect("valid diagnostic error markers")
+});
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum Source {
@@ -72,11 +80,11 @@ fn timestamped(line: &str) -> bool {
 }
 
 fn message(line: &str) -> &str {
-    if timestamped(line) {
-        return line.split_once("] ").map_or(line, |(_, body)| body);
+    if let Some(stamp) = line.strip_prefix('[').and_then(ui_log::utc_timestamp_prefix) {
+        return line[stamp.len() + 1..].strip_prefix("] ").unwrap_or(line);
     }
-    if line.as_bytes().get(19..21) == Some(b"Z ") {
-        return &line[21..];
+    if let Some(stamp) = ui_log::utc_timestamp_prefix(line) {
+        return line[stamp.len()..].strip_prefix(' ').unwrap_or(line);
     }
     line
 }
@@ -95,15 +103,14 @@ pub fn severity(line: &str) -> Level {
     }
     match ui_log::level(body) {
         Level::Info => {
-            let lower = body.to_ascii_lowercase();
+            let starts_with = |prefix: &str| {
+                body.get(..prefix.len()).is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+            };
             if ["error ", "error:", "[error]", "fatal:", "failed:", "traceback (", "[fatal]"]
-                .iter().any(|prefix| lower.starts_with(prefix))
-                || ["timed out", "connection refused", "connection reset", " failed with result ",
-                    " main process exited, ", "失败。", "超时，"]
-                    .iter().any(|needle| lower.contains(needle))
+                .into_iter().any(starts_with) || ERROR_MARKERS.is_match(body)
             {
                 Level::Error
-            } else if ["[warning]", "[warn]", "warning:", "warn:"].iter().any(|prefix| lower.starts_with(prefix))
+            } else if ["[warning]", "[warn]", "warning:", "warn:"].into_iter().any(starts_with)
                 || ["6G NOT Support", "环境异常", "待确认", "输出已截断", "connection closed"]
                     .iter().any(|needle| body.contains(needle))
             {
