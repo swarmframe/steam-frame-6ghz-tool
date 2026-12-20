@@ -2,7 +2,7 @@ use gpui_kit::{prelude::*, *};
 use gpui_kit::base::StyledExt;
 use std::io::Write;
 use gpui_kit::component::{IconName, button::ButtonVariants, checkbox::Checkbox, input::{Input, InputEvent, InputState}, scroll::ScrollableElement};
-use crate::gpui_style::{self as ui, BORDER, ERROR, INK, INSET, WARNING};
+use crate::gpui_style::{self as ui, BORDER, ERROR, INK, INSET, MUTED, WARNING};
 
 pub(crate) struct FrameView {
     workflow: FrameUi,
@@ -341,7 +341,7 @@ impl Render for FrameView {
                         .on_click(cx.listener(|this, _, window, cx| this.export_service_log(window, cx))))
                     .child(ui::button("diagnose-watcher", action_disabled).label("诊断自启服务")
                         .on_click(cx.listener(|this, _, window, cx| this.run_probe(FrameAction::Diagnose, window, cx))))
-                    .child(ui::button("uninstall-headset-service", action_disabled).label("卸载自启服务").ghost()
+                    .child(ui::button("uninstall-headset-service", action_disabled).label("卸载自启服务").danger()
                         .on_click(cx.listener(|this, _, window, cx| this.run_probe(FrameAction::Uninstall, window, cx))))
                     .child(div().flex_1())
                     .child(ui::button("probe", action_disabled).label("一键设置头显地区").primary()
@@ -358,15 +358,15 @@ impl Render for FrameView {
             (self.workflow.log_revision, crate::gpui_log::text("headset-log-text", rows))
         });
         let body = body.child(ui::card().min_h(px(230.)).flex_1()
-            .child(div().flex().items_center().justify_between()
-                .child(ui::heading("执行日志"))
+            .child(div().flex().items_center().gap_3()
+                .child(ui::heading("执行日志").flex_shrink_0())
+                .child(div().flex_1().min_w_0().flex().items_center().gap_2()
+                    .when(self.workflow.receiver.is_some(), |row| row.child(ui::progress_indicator()))
+                    .when(!self.workflow.status_error && !workflow_status.is_empty(), |row| row
+                        .child(ui::status_line("headset-log-status", workflow_status, MUTED))))
                 .child(ui::loading_button("export-headset-log", false, self.export_receiver.is_some())
                     .label("导出日志").icon(IconName::FileText)
                     .on_click(cx.listener(|this, _, _, cx| { this.export_log(); cx.notify(); }))))
-            .child(div().flex().items_start().gap_2().h(px(38.))
-                .child(div().flex_1().min_w_0().h_full().pr_2().overflow_y_scrollbar()
-                    .when(!self.workflow.status_error, |status| status.child(ui::muted(workflow_status))))
-                .child(ui::progress_slot(self.workflow.receiver.is_some())))
             .child(crate::gpui_log::pane("frame-results", &self.result_scroll, lines.clone())));
         let mut page = div().size_full().relative().child(body);
         if let Some((action, ip, user, fingerprint, previous)) = preview {
@@ -447,14 +447,21 @@ mod interaction_tests {
                     ip: std::net::Ipv4Addr::new(192, 0, 2, host),
                     ssh_open: true,
                 }).collect();
+                view.workflow.status.clear();
                 view
             });
             let view = handle.root(cx).unwrap();
             cx.update_window(handle.into(), |_, window, cx| {
                 window.render_frame(cx);
                 let before = window.find("frame-ip").bounds().top();
+                let log_bounds = view.read(cx).result_scroll.bounds();
+                view.update(cx, |view, cx| {
+                    view.workflow.status = "正在读取头显状态…".repeat(12);
+                    cx.notify();
+                });
+                window.render_frame(cx);
+                assert_eq!(view.read(cx).result_scroll.bounds(), log_bounds);
                 if !should_scroll {
-                    let log_bounds = view.read(cx).result_scroll.bounds();
                     assert!(log_bounds.bottom() <= px(height));
                     assert!(log_bounds.size.height > px(100.));
                 }

@@ -1,10 +1,10 @@
 use gpui_kit::{
-    Div, ElementId, InteractiveElement, ParentElement, SharedString, Styled, div, px, rgb,
+    Div, ElementId, InteractiveElement, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, div, px, rgb,
     base::StyledExt, relative, rgba, prelude::*,
 };
 use gpui_kit::component::{
-    Disableable, Icon, Sizable, button::Button, scroll::{Scrollable, ScrollableElement},
-    spinner::Spinner, theme::{Theme, ThemeMode},
+    Disableable, Icon, Sizable, button::Button, checkbox::Checkbox, scroll::{Scrollable, ScrollableElement},
+    spinner::Spinner, theme::{Theme, ThemeMode}, tooltip::Tooltip,
 };
 
 pub(crate) const CANVAS: u32 = 0xf7f6fa;
@@ -44,6 +44,10 @@ pub(crate) fn apply_theme(cx: &mut gpui_kit::App) {
     colors.button_hover = rgb(INSET).into();
     colors.button_active = rgb(TINT).into();
     colors.button_foreground = rgb(INK).into();
+    colors.button_danger = rgb(0xffeded).into();
+    colors.button_danger_hover = rgb(0xffe0e0).into();
+    colors.button_danger_active = rgb(0xf8cccc).into();
+    colors.button_danger_foreground = rgb(ERROR).into();
     colors.popover = rgb(SURFACE).into();
     colors.popover_foreground = rgb(INK).into();
     colors.list_active = rgb(TINT).into();
@@ -88,6 +92,19 @@ pub(crate) fn muted(text: impl Into<SharedString>) -> Div {
     label(text).text_size(px(13.)).text_color(rgb(MUTED))
 }
 
+pub(crate) fn status_line(id: &'static str, text: impl Into<SharedString>, color: u32) -> Stateful<Div> {
+    let text = text.into();
+    let inline: SharedString = text.lines().collect::<Vec<_>>().join(" · ").into();
+    muted(inline).id(id).min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis()
+        .text_color(rgb(color))
+        .tooltip(move |window, cx| Tooltip::new(text.clone()).max_w(px(480.)).build(window, cx))
+}
+
+pub(crate) fn filter_checkbox(id: &'static str, label: &'static str) -> Checkbox {
+    Checkbox::new(id).label(label).large().text_size(px(14.))
+        .min_h(px(32.)).px_2().items_center().cursor_pointer().flex_shrink_0()
+}
+
 pub(crate) fn button(id: impl Into<ElementId>, disabled: bool) -> Button {
     Button::new(id).small().h(px(32.)).min_w(px(32.)).rounded(px(7.))
         .disabled(disabled).tab_stop(!disabled)
@@ -106,7 +123,7 @@ pub(crate) fn refresh_icon() -> Icon {
     Icon::default().data(include_bytes!("../assets/refresh.svg"))
 }
 
-pub(crate) fn progress_slot(loading: bool) -> Div {
+pub(crate) fn progress_indicator() -> Div {
     div().size(px(16.)).flex_shrink_0().flex().items_center().justify_center()
-        .when(loading, |slot| slot.child(Spinner::new().small().color(rgb(ACCENT).into())))
+        .child(Spinner::new().small().color(rgb(ACCENT).into()))
 }
