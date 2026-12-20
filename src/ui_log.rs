@@ -125,8 +125,13 @@ fn parse(log: &crate::logs::RecentLines, source: Source) -> Vec<Row> {
 pub fn merge(program: &crate::logs::RecentLines, service: &crate::logs::RecentLines) -> Vec<Row> {
     let mut rows = parse(program, Source::Program);
     rows.extend(parse(service, Source::Service));
-    rows.sort_by(|a, b| a.time.cmp(&b.time));
+    rows.sort_by(|a, b| timestamp_sort_key(&a.time).cmp(timestamp_sort_key(&b.time)));
     rows
+}
+
+fn timestamp_sort_key(stamp: &str) -> &str {
+    // A whole second and the same timestamp with .000 represent the same instant.
+    stamp.strip_suffix(".000Z").or_else(|| stamp.strip_suffix('Z')).unwrap_or(stamp)
 }
 
 /// The UTC prefixes emitted by the desktop logger and the SteamOS watcher.
@@ -204,6 +209,19 @@ mod tests {
         assert!(Filter::All.matches(Source::Service));
         assert!(!Filter::Program.matches(Source::Service));
         assert!(Filter::Service.matches(Source::Service));
+    }
+    #[test]
+    fn merges_second_and_millisecond_timestamps_in_order() {
+        let mut program = crate::logs::RecentLines::default();
+        program.push("[2026-09-26T08:00:02Z] first");
+        program.push("[2026-09-26T08:00:02.125Z] third");
+        let mut service = crate::logs::RecentLines::default();
+        service.push("[2026-09-26T08:00:02.000Z] second");
+        service.push("[2026-09-26T08:00:03Z] fourth");
+
+        let rows = merge(&program, &service);
+        let messages: Vec<_> = rows.iter().map(|row| row.text.as_str()).collect();
+        assert_eq!(messages, ["first", "second", "third", "fourth"]);
     }
     #[test]
     fn errors_are_distinct_from_warnings_and_success() {

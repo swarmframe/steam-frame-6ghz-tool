@@ -93,7 +93,7 @@ fn document(rows: impl IntoIterator<Item = (impl AsRef<str>, Level)>) -> LogDocu
             text.push_str(&line[..range.start]);
             let timestamp_start = text.len();
             text.push_str(&local_stamp);
-            highlights.push((timestamp_start..text.len(), timestamp_style.clone()));
+            highlights.push((timestamp_start..text.len(), timestamp_style));
             start = text.len();
             append_text(&mut text, &line[range.end..]);
         } else {
