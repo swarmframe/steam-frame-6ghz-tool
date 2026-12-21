@@ -58,6 +58,7 @@ struct App {
     export_receiver: Option<Receiver<logs::ExportResult>>,
     export_notice: Option<(String, Level)>,
     diagnostics: crate::diagnostics::Diagnostics,
+    update_check: crate::updates::Check,
     diagnosis_previews: [[Option<gpui_kit::base::TextView>; 2]; crate::diagnostics::Source::ALL.len()],
     diagnosis_scroll: gpui_kit::ScrollHandle,
 }
@@ -105,6 +106,7 @@ impl App {
             export_receiver: None,
             export_notice: None,
             diagnostics: Default::default(),
+            update_check: Default::default(),
             diagnosis_previews: Default::default(),
             diagnosis_scroll: gpui_kit::ScrollHandle::new(),
         }
@@ -682,6 +684,7 @@ fn demo_adapter() -> Adapter {
 
 include!("gpui_main_view.rs");
 include!("gpui_diagnostics_view.rs");
+include!("gpui_about_view.rs");
 
 #[cfg(test)]
 mod state_tests {

@@ -109,7 +109,7 @@ impl FrameUi {
             diagnosis: None,
         };
         if demo {
-            this.status = "演示模式：不会连接网络或修改头显。".into();
+            this.status = "演示模式：不会连接或修改头显。".into();
         } else {
             this.scan();
         }

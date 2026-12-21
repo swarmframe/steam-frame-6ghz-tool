@@ -40,7 +40,7 @@ pub(crate) struct Dashboard {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MainModal { SetUs, EnableAuto, DisableAuto, CleanupAuto, UpdateService, ExitDuringExport }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Page { Local, Headset, Diagnostics }
+enum Page { Local, Headset, Diagnostics, About }
 
 impl Dashboard {
     fn new(
@@ -51,18 +51,21 @@ impl Dashboard {
             let interval = this.update(cx, |view, cx| {
                 let changed = view.data.poll_background();
                 let watcher_changed = view.poll_watcher_diagnosis(cx);
+                let update_changed = view.data.update_check.poll();
                 let close_unblocked = view.close_blocked && !view.operations_pending(cx);
                 if close_unblocked {
                     view.close_blocked = false;
                 }
-                if changed || watcher_changed || close_unblocked {
+                if changed || watcher_changed || update_changed || close_unblocked {
                     cx.notify();
                 }
                 if view.data.refreshing { Duration::from_millis(16) } else { Duration::from_millis(180) }
             });
             cx.background_executor().timer(interval).await;
         }).detach();
-        Self { data: App::new(demo, program_log, directories), modal: None, page: Page::Local, frame: None, adapter_selector: None, close_blocked: false, log_scroll: ScrollHandle::new() }
+        let mut data = App::new(demo, program_log, directories);
+        data.update_check.start();
+        Self { data, modal: None, page: Page::Local, frame: None, adapter_selector: None, close_blocked: false, log_scroll: ScrollHandle::new() }
     }
     fn show_headset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(frame) = &self.frame {
@@ -464,16 +467,19 @@ impl Render for Dashboard {
             .h(px(34.)).text_size(px(14.)).px_4();
         let tabs = Tabs::new("settings-tabs").w_full().flex_shrink_0().bg(rgb(SURFACE))
             .border_b_1().border_color(rgb(BORDER)).px_5().py_2().flex().gap_2()
-            .child(tab("local-tab", "本机设置", Page::Local).set_position(1, 3)
+            .child(tab("local-tab", "本机设置", Page::Local).set_position(1, 4)
                 .on_click(cx.listener(|this, _, window, cx| this.show_local(window, cx))))
-            .child(tab("headset-tab", "头显设置", Page::Headset).set_position(2, 3)
+            .child(tab("headset-tab", "头显设置", Page::Headset).set_position(2, 4)
                 .on_click(cx.listener(|this, _, window, cx| this.show_headset(window, cx))))
-            .child(tab("diagnostics-tab", "运行诊断", Page::Diagnostics).set_position(3, 3)
-                .on_click(cx.listener(|this, _, window, cx| this.show_diagnostics(window, cx))));
+            .child(tab("diagnostics-tab", "运行诊断", Page::Diagnostics).set_position(3, 4)
+                .on_click(cx.listener(|this, _, window, cx| this.show_diagnostics(window, cx))))
+            .child(tab("about-tab", "关于", Page::About).set_position(4, 4)
+                .on_click(cx.listener(|this, _, window, cx| this.show_about(window, cx))));
         let page = match self.page {
             Page::Local => self.local_page(window, cx).into_any_element(),
             Page::Headset => self.frame.as_ref().expect("headset page initialized").clone().into_any_element(),
             Page::Diagnostics => self.diagnostics_page(cx).into_any_element(),
+            Page::About => self.about_page(cx).into_any_element(),
         };
         self.close_blocked = self.close_blocked && self.operations_pending(cx);
         let mut view = div().size_full().relative().bg(rgb(CANVAS)).text_color(rgb(INK))
@@ -561,13 +567,61 @@ mod interaction_tests {
                 "github", "guide-tab", "check-updates", "settings-release", "settings-tab"] {
                 assert!(window.try_find(id).is_none(), "{id} must be absent");
             }
-            for id in ["local-tab", "headset-tab", "diagnostics-tab"] {
+            for id in ["local-tab", "headset-tab", "diagnostics-tab", "about-tab"] {
                 let element = window.find(id);
                 assert!(element.visible(), "{id} must be visible");
                 assert!(element.bounds().right() <= px(720.), "{id} extends past the window");
                 assert!(element.bounds().bottom() <= px(840.), "{id} extends below the window");
             }
         }).unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn about_update_button_keeps_its_bounds_and_shows_the_result(cx: &mut TestAppContext) {
+        use crate::updates::Check;
+
+        let _lock = UI_TEST_LOCK.lock().unwrap();
+        cx.update(gpui_kit::init);
+        let (send, receive) = mpsc::channel();
+        let handle = cx.open_window(size(px(640.), px(720.)), |_, _| {
+            let mut data = App::empty(true);
+            data.update_check = Check::Checking(receive);
+            Dashboard { data, modal: None, page: Page::Local, frame: None,
+                adapter_selector: None, close_blocked: false, log_scroll: ScrollHandle::new() }
+        });
+        let bounds = cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("about-tab").bounds().left() >= window.find("diagnostics-tab").bounds().right());
+            window.click("about-tab", cx);
+            assert!(window.find("github").visible());
+            let button = window.find("check-updates");
+            assert_eq!(button.label(), Some("检查更新"));
+            assert!(window.try_find("update-available-badge").is_none());
+            window.click("check-updates", cx);
+            button.bounds()
+        }).unwrap();
+        send.send(Some(true)).unwrap();
+        handle.update(cx, |view, _, cx| {
+            assert!(view.data.update_check.poll());
+            cx.notify();
+        }).unwrap();
+        for (state, label, badge) in [
+            (Check::Available, "已有更新", true),
+            (Check::Current, "已是最新", false),
+            (Check::Failed, "检查失败", false),
+        ] {
+            handle.update(cx, |view, _, cx| {
+                view.data.update_check = state;
+                cx.notify();
+            }).unwrap();
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.render_frame(cx);
+                let button = window.find("check-updates");
+                assert_eq!(button.bounds(), bounds);
+                assert_eq!(button.label(), Some(label));
+                assert_eq!(window.try_find("update-available-badge").is_some(), badge);
+            }).unwrap();
+        }
     }
 
     #[gpui_kit::test]

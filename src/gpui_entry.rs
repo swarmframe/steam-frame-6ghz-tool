@@ -13,6 +13,7 @@ mod protocol;
 mod service;
 mod ssh_credentials;
 mod ui_log;
+mod updates;
 mod windows_process;
 
 use std::{os::windows::ffi::OsStrExt, ptr::{null, null_mut}, thread, time::{Duration, Instant}};
@@ -166,6 +167,10 @@ fn request_administrator(options: GuiOptions) -> Result<(), String> {
 
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args == [updates::WORKER_ARG] {
+        if updates::worker().is_err() { std::process::exit(1); }
+        return;
+    }
     if let [mode, rest @ ..] = args.as_slice()
         && mode == "--service-driver-worker"
     {
