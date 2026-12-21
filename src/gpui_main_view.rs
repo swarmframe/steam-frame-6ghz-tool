@@ -413,7 +413,7 @@ impl Dashboard {
         };
         let device = ui::card()
             .child(div().flex().justify_between().items_center()
-                .child(ui::heading("USB 适配器"))
+                .child(ui::heading("接收器"))
                 .child(ui::loading_button("refresh", busy, self.data.refreshing).icon(ui::refresh_icon())
                     .accessibility_label("刷新设备")
                     .tooltip("刷新设备")
@@ -467,7 +467,7 @@ impl Render for Dashboard {
             .h(px(34.)).text_size(px(14.)).px_4();
         let tabs = Tabs::new("settings-tabs").w_full().flex_shrink_0().bg(rgb(SURFACE))
             .border_b_1().border_color(rgb(BORDER)).px_5().py_2().flex().gap_2()
-            .child(tab("local-tab", "本机设置", Page::Local).set_position(1, 4)
+            .child(tab("local-tab", "接收器设置", Page::Local).set_position(1, 4)
                 .on_click(cx.listener(|this, _, window, cx| this.show_local(window, cx))))
             .child(tab("headset-tab", "头显设置", Page::Headset).set_position(2, 4)
                 .on_click(cx.listener(|this, _, window, cx| this.show_headset(window, cx))))
@@ -917,14 +917,15 @@ mod interaction_tests {
             data.diagnostics.watcher = Some(WatcherResult {
                 target: "192.0.2.1".into(), checked_at: "2026-12-20T14:20:00Z".into(),
                 status: "服务已启动\n无线网卡在线\n全局地区 US\n设备地区 US\n状态已确认".into(),
-                view: Default::default(),
+                view: crate::diagnostics::LogView { directory: Some("logs".into()), ..Default::default() },
             });
             Dashboard { data, modal: None, page: Page::Diagnostics, frame: None,
                 adapter_selector: None, close_blocked: false, log_scroll: ScrollHandle::new() }
         });
         let fixed_controls = |window: &gpui_kit::Window| {
             (window.find("refresh-diagnostics").bounds(),
-             window.find("diagnostic-preview-heading").bounds().top())
+             window.find("diagnostics-issues").bounds(),
+             window.find("diagnostics-folder").bounds())
         };
         let initial_controls = cx.update_window(handle.into(), |_, window, cx| {
             window.render_frame(cx);
@@ -946,6 +947,12 @@ mod interaction_tests {
                             window.find(("diagnostic-source", Source::Program as usize)).bounds().top());
                         assert_eq!(fixed_controls(window), initial_controls);
                         assert!(window.find("diagnostics-issues").bounds().size.height >= px(32.));
+                        if source == Source::WindowsService {
+                            let export = window.find("diagnostics-export").bounds();
+                            let (_, filter, folder) = fixed_controls(window);
+                            assert!(filter.right() < export.left() && export.right() < folder.left());
+                            assert_eq!(export.top(), folder.top());
+                        }
                         if source == Source::Watcher {
                             let status = window.find("diagnostic-status").bounds();
                             assert!(status.size.height >= px(125.), "all five status lines and the timestamp must fit");
@@ -968,6 +975,13 @@ mod interaction_tests {
                 }
             }
         }
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.click(("diagnostic-source", Source::WindowsService as usize), cx);
+            window.click("refresh-diagnostics", cx);
+            window.render_frame(cx);
+            assert_eq!(fixed_controls(window), initial_controls);
+        }).unwrap();
+        handle.update(cx, |view, _, _| assert!(view.data.diagnostics.refreshing())).unwrap();
     }
 
     #[gpui_kit::test]

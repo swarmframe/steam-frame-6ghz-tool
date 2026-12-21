@@ -335,7 +335,7 @@ impl Render for FrameView {
                     .child(Self::field("IP 地址", "frame-ip", &self.ip, busy, cx))
                     .child(Self::field("用户名", "username", &self.username, busy, cx))
                     .child(Self::field("SSH 密码", "ssh-password", &self.password, busy, cx)))
-                .child(div().border_t_1().border_color(rgb(BORDER)).pt_3().flex().flex_wrap().gap_2().items_center()
+                .child(div().flex().flex_wrap().gap_2().items_center()
                     .child(ui::loading_button("export-service-log", action_disabled, exporting_service)
                         .label("导出头显日志").icon(IconName::FileText)
                         .on_click(cx.listener(|this, _, window, cx| this.export_service_log(window, cx))))

@@ -64,7 +64,7 @@ impl Dashboard {
                     let mut status = if state.installed || state.needs_cleanup {
                         format!("{label} · {detail}")
                     } else {
-                        "当前未安装 Windows 自启服务。曾安装时留下的日志仍可查看。".into()
+                        "未安装 Windows 自启服务，仍可查看历史日志。".into()
                     };
                     if state.paused { status.push_str(" · 自动应用已暂停"); }
                     if !matches!(state.exit_code, 0 | ERROR_SERVICE_NEVER_STARTED) {
@@ -81,7 +81,7 @@ impl Dashboard {
                     "正在处理头显操作…".into()
                 } else {
                     frame.and_then(crate::gpui_frame::FrameView::setup_result)
-                        .map_or_else(|| "本机记录的头显操作历史。实时状态可在 SteamOS 自启脚本中读取。".into(),
+                        .map_or_else(|| "头显操作历史 · 实时状态见 SteamOS 自启脚本".into(),
                             |result| format!("本次最后一次头显设置 · {}", result.message()))
                 }
             }
@@ -105,10 +105,16 @@ impl Dashboard {
         let history = &view.history;
         let scroll = &self.data.diagnosis_scroll;
         let status = self.diagnostic_status(source, cx);
-        let sources = crate::gpui_log::filter_tabs("diagnostic-sources").flex_wrap()
+        let sources = Tabs::new("diagnostic-sources").flex().gap_1().border_b_1().border_color(rgb(BORDER))
             .children(DiagnosticSource::ALL.into_iter().enumerate().map(|(index, item)| {
-                crate::gpui_log::filter_tab(("diagnostic-source", index), item.label(), item == source)
-                    .px_2().whitespace_nowrap()
+                let selected = item == source;
+                base::Tab::new(("diagnostic-source", index)).selected(selected)
+                    .flex_grow(1.).h(px(36.)).px_2().whitespace_nowrap().text_size(px(13.)).font_semibold()
+                    .cursor_pointer().rounded_t(px(6.)).border_b_2()
+                    .text_color(rgb(if selected { ui::ACCENT } else { MUTED }))
+                    .border_color(if selected { rgb(ui::ACCENT).into() } else { transparent_black() })
+                    .when(!selected, |tab| tab.hover(|style| style.bg(rgb(INSET))))
+                    .child(item.label())
                     .set_position(index + 1, DiagnosticSource::ALL.len())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.data.diagnostics.source != item {
@@ -126,14 +132,15 @@ impl Dashboard {
                 (line.as_str(), diagnostics::severity(line))
             })))
             .clone();
-        let summary = if state.refreshing() {
-            "正在读取本地日志".into()
+        let (summary, summary_color) = if state.refreshing() {
+            ("正在读取本地日志".into(), MUTED)
         } else if history.raw.is_empty() {
-            "暂无可预览的日志".into()
+            ("暂无可预览的日志".into(), MUTED)
         } else if history.errors == 0 && history.warnings == 0 {
-            "未发现错误或警告".into()
+            ("未发现错误或警告".into(), MUTED)
         } else {
-            format!("{} 条错误、{} 条警告", history.errors, history.warnings)
+            (format!("{} 条错误、{} 条警告", history.errors, history.warnings),
+                if history.errors > 0 { ERROR } else { WARNING })
         };
         let opening = state.opening_directory();
         let path: SharedString = view.latest_file.as_ref()
@@ -153,41 +160,55 @@ impl Dashboard {
             }));
         }
         notices.extend(history.notes.iter().map(|note| (note.as_str(), WARNING)));
-        let logs_panel = ui::card().flex_grow(1.).flex_shrink_0()
-            .child(div().flex().flex_wrap().items_center().gap_2()
-                .child(ui::heading("日志预览").id("diagnostic-preview-heading").test_support().flex_1())
+        let toolbar = div().flex().justify_between().items_center().gap_2()
+            .child(ui::filter_checkbox("diagnostics-issues", "只看异常")
+                .checked(state.issues_only)
+                .on_change(cx.listener(|this, checked, _, cx| this.set_diagnostic_filter(*checked, cx))))
+            .child(div().flex().items_center().gap_2()
+                .when(source == DiagnosticSource::Receiver, |row| row.child(
+                    ui::loading_button("diagnostics-refresh-receiver", self.data.receiver.is_some(), self.data.refreshing)
+                        .label("刷新接收器状态").icon(ui::refresh_icon())
+                        .on_click(cx.listener(|this, _, _, cx| { this.data.refresh(); cx.notify(); }))))
+                .when(source == DiagnosticSource::Watcher, |row| row.child(
+                    ui::button("diagnostics-connect-headset", self.data.demo).label("连接 Steam Frame")
+                        .on_click(cx.listener(|this, _, window, cx| this.show_headset(window, cx)))))
                 .when(source == DiagnosticSource::WindowsService, |row| row
                     .child(ui::loading_button("diagnostics-export", false, exporting)
                         .label("导出程序和服务日志").icon(IconName::FileText)
                         .on_click(cx.listener(|this, _, _, cx| { this.data.save(); cx.notify(); }))))
-                .child(ui::filter_checkbox("diagnostics-issues", "只看异常")
-                    .checked(state.issues_only)
-                    .on_change(cx.listener(|this, checked, _, cx| this.set_diagnostic_filter(*checked, cx))))
                 .child(ui::loading_button("diagnostics-folder", view.directory.is_none(), opening)
                     .label("打开日志目录").icon(IconName::FolderOpen)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.data.diagnostics.open_directory(None);
                         cx.notify();
-                    }))))
-            .child(div().id("diagnostic-status").test_support().flex().flex_col().gap_1()
-                .rounded(px(8.)).bg(rgb(INSET)).px_3().py_2()
-                .child(ui::label(status))
-                .when(source == DiagnosticSource::Watcher, |area| area
-                    .when_some(state.watcher_error.as_ref(), |area, error| area
-                        .child(ui::muted(error.clone()).text_color(rgb(ERROR))))))
-            .child(div().flex().flex_col().gap_1()
+                    })))
+                .child(ui::loading_button("refresh-diagnostics", false, state.refreshing())
+                    .label("刷新本地日志").icon(ui::refresh_icon())
+                    .on_click(cx.listener(|this, _, _, cx| { this.data.refresh_diagnostics(); cx.notify(); }))));
+        let logs_panel = ui::card().py_3().gap_2().flex_grow(1.).flex_shrink_0()
+            .child(sources)
+            .child(toolbar)
+            .child(div().flex().flex_col().gap_2()
+                .child(div().id("diagnostic-status").test_support().flex().flex_col().gap_1()
+                    .rounded(px(8.)).bg(rgb(INSET)).px_3().py_2()
+                    .child(ui::label(status).line_height(px(19.)))
+                    .when(source == DiagnosticSource::Watcher, |area| area
+                        .when_some(state.watcher_error.as_ref(), |area, error| area
+                            .child(ui::muted(error.clone()).text_color(rgb(ERROR))))))
                 .child(div().flex().items_center().gap_3()
-                    .child(ui::muted(format!("{summary} · 最近 1,000 行，最多 256 KiB")).flex_shrink_0())
+                    .child(ui::muted(summary).font_semibold().text_color(rgb(summary_color)).flex_shrink_0())
                     .when_some(notices.first(), |row, (_, color)| {
                         let messages = notices.iter().map(|(text, _)| *text).collect::<Vec<_>>().join("\n");
-                        row.child(ui::status_line("diagnostic-notices", messages, *color).flex_1().text_right())
-                    }))
-                .child(div().flex().items_start().gap_3()
-                    .child(ui::muted("日志文件").font_semibold().line_height(px(20.)).py_1().flex_shrink_0())
-                    .child(div().flex_1().min_w_0().rounded(px(7.)).bg(rgb(INSET)).px_2().py_1()
-                        .child(div().id("diagnostic-path-text").test_support().w_full().min_w_0().flex().flex_col()
-                            .child(crate::gpui_log::text("diagnostic-log-path", [(path, Level::Info)])
-                                .w_full().min_w_0().line_height(px(20.)).whitespace_normal())))))
+                        row.child(ui::status_line("diagnostic-notices", messages, *color).flex_1())
+                    })
+                    .child(ui::muted("最近 1,000 行，最多 256 KiB").ml_auto().flex_shrink_0())))
+            .child(div().flex().items_start().gap_3().rounded(px(8.)).border_1().border_color(rgb(BORDER))
+                .bg(rgb(INSET)).px_3().py(px(6.))
+                .child(ui::muted("日志文件").font_semibold().line_height(px(20.)).flex_shrink_0())
+                .child(div().id("diagnostic-path-text").test_support().flex_1().min_w_0()
+                    .child(crate::gpui_log::text("diagnostic-log-path", [(path, Level::Info)])
+                        .w_full().min_w_0().line_height(px(20.)).whitespace_normal())))
+            .child(crate::gpui_log::pane("diagnostics-log-scroll", scroll, preview).min_h(px(132.)))
             .when(source != DiagnosticSource::WindowsService, |panel| panel
                 .children(state.legacy_directories().iter().enumerate().map(|(index, dir)| {
                     let location = dir.clone();
@@ -198,26 +219,8 @@ impl Dashboard {
                             this.data.diagnostics.open_directory(Some(&location));
                             cx.notify();
                         }))
-                })))
-            .child(crate::gpui_log::pane("diagnostics-log-scroll", scroll, preview).min_h(px(132.)));
-        ui::page("diagnostics-content")
-            .child(ui::card().flex_shrink_0()
-                .child(div().flex().items_center().gap_2()
-                    .child(ui::heading("运行诊断"))
-                    .when(self.data.demo, |row| row.child(ui::muted("演示日志与状态")))
-                    .child(div().flex_1())
-                    .when(source == DiagnosticSource::Receiver, |row| row.child(
-                        ui::loading_button("diagnostics-refresh-receiver", self.data.receiver.is_some(), self.data.refreshing)
-                            .label("刷新接收器状态").icon(ui::refresh_icon())
-                            .on_click(cx.listener(|this, _, _, cx| { this.data.refresh(); cx.notify(); }))))
-                    .when(source == DiagnosticSource::Watcher, |row| row.child(
-                        ui::button("diagnostics-connect-headset", self.data.demo).label("连接 Steam Frame")
-                            .on_click(cx.listener(|this, _, window, cx| this.show_headset(window, cx)))))
-                    .child(ui::loading_button("refresh-diagnostics", false, state.refreshing())
-                        .label("刷新本地日志").icon(ui::refresh_icon())
-                        .on_click(cx.listener(|this, _, _, cx| { this.data.refresh_diagnostics(); cx.notify(); }))))
-                .child(sources))
-            .child(logs_panel)
+                })));
+        ui::page("diagnostics-content").child(logs_panel)
     }
 
     fn set_diagnostic_filter(&mut self, issues_only: bool, cx: &mut Context<Self>) {

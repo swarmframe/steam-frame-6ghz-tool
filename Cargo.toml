@@ -16,6 +16,7 @@ aho-corasick = "1"
 base64 = "0.23"
 dirs = "6"
 gpui-kit = "=0.6.6"
+image = { version = "0.25", default-features = false, features = ["png"] }
 open = { version = "5.4.5", features = ["shellexecute-on-windows"] }
 rfd = "=0.16.0"
 semver = "1"
