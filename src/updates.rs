@@ -8,11 +8,11 @@ use std::{
 };
 use ureq::{Agent, tls::{RootCerts, TlsConfig, TlsProvider}};
 
-pub(crate) const REPOSITORY_URL: &str = "https://github.com/xn-sakina/steam-frame-6ghz-tool";
-pub(crate) const RELEASES_URL: &str = "https://github.com/xn-sakina/steam-frame-6ghz-tool/releases";
+pub(crate) const REPOSITORY_URL: &str = "https://github.com/swarmframe/steam-frame-6ghz-tool";
+pub(crate) const RELEASES_URL: &str = "https://github.com/swarmframe/steam-frame-6ghz-tool/releases";
 pub(crate) const WORKER_ARG: &str = "--update-check-worker";
 
-const RELEASE_API: &str = "https://api.github.com/repos/xn-sakina/steam-frame-6ghz-tool/releases/latest";
+const RELEASE_API: &str = "https://api.github.com/repos/swarmframe/steam-frame-6ghz-tool/releases/latest";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(4);
 const WORKER_TIMEOUT: Duration = Duration::from_secs(6);
 const MAX_BODY: u64 = 256 * 1024;
