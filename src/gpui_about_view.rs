@@ -1,28 +1,6 @@
 use crate::updates::{self, Check as UpdateCheck};
 
 const ABOUT_README: &str = include_str!("../README.md");
-const ABOUT_LOGO_SIZE: f32 = 112.;
-
-struct AboutLogo;
-
-impl Asset for AboutLogo {
-    type Source = u32;
-    type Output = Option<Arc<RenderImage>>;
-
-    fn load(side: u32, cx: &mut gpui_kit::App) -> impl Future<Output = Self::Output> + Send + 'static {
-        cx.background_executor().spawn(async move {
-            let original = image::load_from_memory_with_format(
-                include_bytes!("../assets/app-icon.png"), image::ImageFormat::Png,
-            ).ok()?.into_rgba8();
-            let mut pixels = image::imageops::resize(&original, side, side, image::imageops::FilterType::Lanczos3);
-            // GPUI's sprite atlas expects BGRA.
-            for pixel in pixels.as_chunks_mut::<4>().0 {
-                pixel.swap(0, 2);
-            }
-            Some(Arc::new(RenderImage::new([image::Frame::new(pixels)])))
-        })
-    }
-}
 
 impl Dashboard {
     fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -43,11 +21,6 @@ impl Dashboard {
     }
 
     fn about_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let logo = img(|window: &mut Window, cx: &mut gpui_kit::App| {
-            // Match the monitor's physical pixels before uploading the image to GPUI.
-            let side = (ABOUT_LOGO_SIZE * window.scale_factor()).round() as u32;
-            window.use_asset::<AboutLogo>(&side.clamp(56, 560), cx).flatten().map(Ok)
-        }).size(px(ABOUT_LOGO_SIZE));
         let (label, loading, current, available) = match self.data.update_check {
             UpdateCheck::Idle => ("检查更新", false, false, false),
             UpdateCheck::Checking(_) => ("检查更新", true, false, false),
@@ -63,8 +36,11 @@ impl Dashboard {
 
         ui::page("about-content")
             .child(div().flex_shrink_0().flex().flex_col().items_center().gap_3().py_5()
-                .child(logo)
-                .child(ui::heading(concat!("v", env!("CARGO_PKG_VERSION"))).text_size(px(18.)))
+                .child(ui::app_logo(112.))
+                .child(div().flex().flex_col().items_center().gap_1()
+                    .child(ui::heading(crate::APP_NAME).text_size(px(20.)).id("about-name").test_support())
+                    .child(ui::muted(concat!("v", env!("CARGO_PKG_VERSION"))).text_size(px(14.))
+                        .id("about-version").test_support()))
                 .child(div().flex().items_center().gap_3()
                     .child(ui::button("github", false).label("GitHub").icon(IconName::Github)
                         .w(px(128.)).h(px(36.))
@@ -82,10 +58,7 @@ impl Dashboard {
                                     cx.notify();
                                 }
                             })))
-                        .when(available, |button| button.child(
-                            div().id("update-available-badge").test_support().absolute().top(px(-3.)).right(px(-3.))
-                                .size(px(10.)).rounded_full().border_1().border_color(rgb(SURFACE))
-                                .bg(rgb(ERROR)))))))
+                        .when(available, |button| button.child(ui::update_badge("update-available-badge"))))))
             .child(ui::card().max_w(px(560.)).flex_shrink_0()
                 .child(ui::heading("免责声明"))
                 .child(div().flex().flex_col().gap_2()

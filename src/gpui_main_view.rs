@@ -4,7 +4,6 @@ use gpui_kit::base::{StyledExt, Tabs};
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::theme::Theme;
 use crate::gpui_style::{self as ui, BORDER, CANVAS, ERROR, INK, INSET, MUTED, SUCCESS, SURFACE, WARNING};
-use std::sync::Arc;
 use windows_sys::Win32::Foundation::ERROR_SERVICE_NEVER_STARTED;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -451,9 +450,8 @@ impl Render for Dashboard {
         };
         let titlebar = div().w_full().h(px(40.)).flex_shrink_0().bg(rgb(SURFACE)).flex()
             .child(div().id("chrome-drag").h_full().flex_1().flex().items_center().gap_2().pl_5()
-                .child(img(Arc::new(Image::from_bytes(ImageFormat::Ico, include_bytes!("../assets/icon.ico").to_vec()))).size(px(24.)))
+                .child(ui::app_logo(28.))
                 .child(ui::label(crate::window_title(self.data.demo)).font_semibold().line_height(px(20.)))
-                .child(ui::muted(format!("v{}", env!("CARGO_PKG_VERSION"))).text_size(px(12.)).line_height(px(20.)).ml_1())
                 .window_control_area(WindowControlArea::Drag))
             .child(caption_button("chrome-minimize", "−", "最小化", INSET, BORDER)
                 .on_click(|_, window, _| window.minimize_window()))
@@ -473,7 +471,10 @@ impl Render for Dashboard {
                 .on_click(cx.listener(|this, _, window, cx| this.show_headset(window, cx))))
             .child(tab("diagnostics-tab", "运行诊断", Page::Diagnostics).set_position(3, 4)
                 .on_click(cx.listener(|this, _, window, cx| this.show_diagnostics(window, cx))))
-            .child(tab("about-tab", "关于", Page::About).set_position(4, 4)
+            .child(tab("about-tab", "关于", Page::About).set_position(4, 4).relative()
+                .when(matches!(self.data.update_check, UpdateCheck::Available), |tab| tab
+                    .accessibility_label("关于，有新版本")
+                    .child(ui::update_badge("about-tab-update-badge")))
                 .on_click(cx.listener(|this, _, window, cx| this.show_about(window, cx))));
         let page = match self.page {
             Page::Local => self.local_page(window, cx).into_any_element(),
@@ -577,7 +578,7 @@ mod interaction_tests {
     }
 
     #[gpui_kit::test]
-    fn about_update_button_keeps_its_bounds_and_shows_the_result(cx: &mut TestAppContext) {
+    fn update_badges_follow_release_check_without_shifting_controls(cx: &mut TestAppContext) {
         use crate::updates::Check;
 
         let _lock = UI_TEST_LOCK.lock().unwrap();
@@ -589,21 +590,35 @@ mod interaction_tests {
             Dashboard { data, modal: None, page: Page::Local, frame: None,
                 adapter_selector: None, close_blocked: false, log_scroll: ScrollHandle::new() }
         });
-        let bounds = cx.update_window(handle.into(), |_, window, cx| {
+        let (button_bounds, tab_bounds) = cx.update_window(handle.into(), |_, window, cx| {
             window.render_frame(cx);
-            assert!(window.find("about-tab").bounds().left() >= window.find("diagnostics-tab").bounds().right());
+            let tab_bounds = window.find("about-tab").bounds();
+            assert!(tab_bounds.left() >= window.find("diagnostics-tab").bounds().right());
+            assert!(window.try_find("about-tab-update-badge").is_none());
             window.click("about-tab", cx);
             assert!(window.find("github").visible());
+            let name = window.find("about-name").bounds();
+            let version = window.find("about-version").bounds();
+            assert!(name.bottom() < version.top());
+            assert!((name.center().x - version.center().x).abs() <= px(1.));
             let button = window.find("check-updates");
             assert_eq!(button.label(), Some("检查更新"));
             assert!(window.try_find("update-available-badge").is_none());
             window.click("check-updates", cx);
-            button.bounds()
+            window.click("local-tab", cx);
+            (button.bounds(), tab_bounds)
         }).unwrap();
         send.send(Some(true)).unwrap();
         handle.update(cx, |view, _, cx| {
             assert!(view.data.update_check.poll());
             cx.notify();
+        }).unwrap();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("check-updates").is_none());
+            assert!(window.find("about-tab-update-badge").visible());
+            assert_eq!(window.find("about-tab").label(), Some("关于，有新版本"));
+            window.click("about-tab", cx);
         }).unwrap();
         for (state, label, badge) in [
             (Check::Available, "已有更新", true),
@@ -617,8 +632,10 @@ mod interaction_tests {
             cx.update_window(handle.into(), |_, window, cx| {
                 window.render_frame(cx);
                 let button = window.find("check-updates");
-                assert_eq!(button.bounds(), bounds);
+                assert_eq!(button.bounds(), button_bounds);
                 assert_eq!(button.label(), Some(label));
+                assert_eq!(window.find("about-tab").bounds(), tab_bounds);
+                assert_eq!(window.try_find("about-tab-update-badge").is_some(), badge);
                 assert_eq!(window.try_find("update-available-badge").is_some(), badge);
             }).unwrap();
         }

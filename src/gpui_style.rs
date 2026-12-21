@@ -1,7 +1,9 @@
 use gpui_kit::{
-    Div, ElementId, InteractiveElement, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, div, px, rgb,
+    App, Asset, Div, ElementId, Img, InteractiveElement, IntoElement, ParentElement, RenderImage, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, TestSupportExt, Window, div, img, px, rgb,
     base::StyledExt, relative, rgba, prelude::*,
 };
+use std::sync::Arc;
 use gpui_kit::component::{
     Disableable, Icon, Sizable, button::Button, checkbox::Checkbox, scroll::{Scrollable, ScrollableElement},
     spinner::Spinner, theme::{Theme, ThemeMode}, tooltip::Tooltip,
@@ -18,6 +20,40 @@ pub(crate) const TINT: u32 = 0xeee6fa;
 pub(crate) const ERROR: u32 = 0xb42318;
 pub(crate) const WARNING: u32 = 0x8a4b08;
 pub(crate) const SUCCESS: u32 = 0x176b43;
+
+struct AppLogo;
+
+impl Asset for AppLogo {
+    type Source = u32;
+    type Output = Option<Arc<RenderImage>>;
+
+    fn load(side: u32, cx: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
+        cx.background_executor().spawn(async move {
+            let original = image::load_from_memory_with_format(
+                include_bytes!("../assets/app-icon.png"), image::ImageFormat::Png,
+            ).ok()?.into_rgba8();
+            let mut pixels = image::imageops::resize(&original, side, side, image::imageops::FilterType::Lanczos3);
+            // GPUI's sprite atlas expects BGRA.
+            for pixel in pixels.as_chunks_mut::<4>().0 {
+                pixel.swap(0, 2);
+            }
+            Some(Arc::new(RenderImage::new([image::Frame::new(pixels)])))
+        })
+    }
+}
+
+pub(crate) fn app_logo(size: f32) -> Img {
+    img(move |window: &mut Window, cx: &mut App| {
+        // Match the monitor's physical pixels before uploading the image to GPUI.
+        let side = (size * window.scale_factor()).round() as u32;
+        window.use_asset::<AppLogo>(&side.clamp(1, 560), cx).flatten().map(Ok)
+    }).size(px(size)).flex_shrink_0()
+}
+
+pub(crate) fn update_badge(id: &'static str) -> impl IntoElement {
+    div().id(id).test_support().absolute().top(px(-3.)).right(px(-3.))
+        .size(px(10.)).rounded_full().border_1().border_color(rgb(SURFACE)).bg(rgb(ERROR))
+}
 
 pub(crate) fn apply_theme(cx: &mut gpui_kit::App) {
     Theme::change(ThemeMode::Light, None, cx);
